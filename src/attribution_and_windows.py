@@ -29,6 +29,7 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter
 import torch
 
+from src.apj_style import PAL, apply_apj_rcparams, panel_title, save_apj_pair, style_apj_ax
 from src.calibration import ValCalibrator, aggregate_calibrated_ensemble_probs
 from src.config import (
     ARCHIVED_PREDICTIONS_DIR,
@@ -46,42 +47,6 @@ from src.config import (
 from src.dataset import CMESequenceDataset, _downsample_spatial_np
 from src.metrics import evaluate_comprehensive_forecast, evaluate_transit_and_two_stage_forecast
 from src.trainer import build_model_from_spec, load_merged_catalog
-
-plt.rcParams.update({
-    "font.family": "sans-serif",
-    "font.sans-serif": ["Arial", "DejaVu Sans", "Helvetica"],
-    "axes.unicode_minus": False,
-    "axes.linewidth": 0.92,
-    "axes.labelsize": 9.8,
-    "axes.titlesize": 10.4,
-    "xtick.labelsize": 8.7,
-    "ytick.labelsize": 8.7,
-    "legend.fontsize": 8.0,
-    "legend.frameon": True,
-    "legend.framealpha": 0.93,
-    "legend.edgecolor": "#D5D8DC",
-    "pdf.fonttype": 42,
-    "ps.fonttype": 42,
-})
-
-PAL = {
-    "joint": "#D55E00",
-    "joint_edge": "#7F2704",
-    "aia": "#0072B2",
-    "green": "#009E73",
-}
-
-
-def _despine(ax: plt.Axes, grid_axis: str = "both") -> None:
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    if grid_axis != "none":
-        ax.grid(True, axis=grid_axis, linestyle="--", linewidth=0.55, color="#CBD5E1", alpha=0.65, zorder=0)
-    ax.set_axisbelow(True)
-
-
-def _panel_title(ax: plt.Axes, tag: str, text: str) -> None:
-    ax.set_title(f"{tag}  {text}", loc="left", fontsize=10.2, fontweight="bold", pad=7, color="#0F172A")
 
 
 def load_sc25_ensemble_models(
@@ -331,12 +296,12 @@ def evaluate_observation_windows(
 
 
 def plot_fig5_temporal_and_windows(df_time_ig: pd.DataFrame, df_win: pd.DataFrame, out_dir: Path) -> None:
-    """Reproduce Fig5_temporal_attribution.png (450 DPI)."""
-    fig, axs = plt.subplots(1, 3, figsize=(14.2, 4.4), constrained_layout=True)
+    """Reproduce ApJ-styled Fig5_temporal_attribution (.png 450 DPI + .pdf)."""
+    apply_apj_rcparams()
+    fig, axs = plt.subplots(1, 3, figsize=(14.0, 4.35), constrained_layout=True)
     ax_ig, ax_cls, ax_tt = axs[0], axs[1], axs[2]
 
-    # (a) 23-step temporal IG attribution
-    _despine(ax_ig)
+    style_apj_ax(ax_ig)
     t_min = df_time_ig["minutes_from_t0"].to_numpy()
     s1_aia = df_time_ig["Step1_Global_AIA_Pct"].to_numpy()
     s1_aia_sd = df_time_ig["Step1_Global_AIA_Std"].to_numpy()
@@ -345,87 +310,82 @@ def plot_fig5_temporal_and_windows(df_time_ig: pd.DataFrame, df_win: pd.DataFram
     s2_c2_sd = df_time_ig["Step2_Kin_C2_Std"].to_numpy()
     aia_tot, c2_tot = float(s1_aia.sum()), float(s1_c2.sum())
 
-    ax_ig.axvspan(-28, 0, color="#D6EAF8", alpha=0.32, zorder=0)
-    ax_ig.axvspan(24, 144, color="#FDEBD0", alpha=0.32, zorder=0)
-    ax_ig.axvspan(156, 246, color="#E8F8F5", alpha=0.30, zorder=0)
-    ax_ig.axvline(0.0, color="#566573", linestyle=":", linewidth=1.1)
+    ax_ig.axvspan(-28, 12, color="#E0F2FE", alpha=0.42, zorder=0)
+    ax_ig.axvspan(24, 144, color="#FFEDD5", alpha=0.40, zorder=0)
+    ax_ig.axvspan(156, 246, color="#ECFDF5", alpha=0.42, zorder=0)
+    ax_ig.axvline(0.0, color=PAL["muted"], linestyle=":", linewidth=1.05, zorder=1)
 
-    ax_ig.plot(t_min, s2_c2, color=PAL["joint"], marker="s", markersize=4.1, linewidth=2.2, zorder=4,
-               label="Step-2 Expansion: LASCO C2")
+    ax_ig.plot(t_min, s2_c2, color=PAL["joint"], marker="s", markersize=4.0, linewidth=2.1, zorder=5,
+               label="Stage-2 Expansion: LASCO C2")
     ax_ig.fill_between(t_min, np.maximum(0, s2_c2 - s2_c2_sd), s2_c2 + s2_c2_sd, color=PAL["joint"], alpha=0.16, zorder=2)
+    ax_ig.plot(t_min, s1_aia, color=PAL["aia"], marker="o", markersize=3.9, linewidth=2.0, zorder=6,
+               label=f"Stage-1 Arrival: AIA ({aia_tot:.1f}%)")
+    ax_ig.fill_between(t_min, np.maximum(0, s1_aia - s1_aia_sd), s1_aia + s1_aia_sd, color=PAL["aia"], alpha=0.17, zorder=3)
+    ax_ig.plot(t_min, s1_c2, color=PAL["abl"], marker="d", markersize=3.5, linewidth=1.5, linestyle="--", zorder=4,
+               label=f"Stage-1 Arrival: C2 ({c2_tot:.1f}%)")
 
-    ax_ig.plot(t_min, s1_aia, color=PAL["aia"], marker="o", markersize=4.0, linewidth=2.1, zorder=5,
-               label=f"Step-1 Arrival: AIA ({aia_tot:.1f}%)")
-    ax_ig.fill_between(t_min, np.maximum(0, s1_aia - s1_aia_sd), s1_aia + s1_aia_sd, color=PAL["aia"], alpha=0.18, zorder=3)
-
-    ax_ig.plot(t_min, s1_c2, color="#34495E", marker="d", markersize=3.5, linewidth=1.5, linestyle="--", zorder=3,
-               label=f"Step-1 Arrival: C2 ({c2_tot:.1f}%)")
-
-    ymax_ig = max(float((s2_c2 + s2_c2_sd).max()), float((s1_aia + s1_aia_sd).max())) * 1.16
+    ymax_ig = max(float((s2_c2 + s2_c2_sd).max()), float((s1_aia + s1_aia_sd).max())) * 1.18
     ax_ig.set_ylim(0.0, ymax_ig)
-    ax_ig.text(-14, ymax_ig * 0.95, "Onset\n(AIA)", ha="center", va="top", fontsize=6.9, color="#1F618D", fontweight="bold")
-    ax_ig.text(84, ymax_ig * 0.95, "C2 Expansion\nPeak (+48 m)", ha="center", va="top", fontsize=7.1, color=PAL["joint_edge"], fontweight="bold")
-    ax_ig.text(201, ymax_ig * 0.56, "Sustained\nEUV Dimming", ha="center", va="top", fontsize=7.0, color="#117864", fontweight="bold")
+    ax_ig.text(-8, ymax_ig * 0.95, "Onset\n(AIA)", ha="center", va="top", fontsize=7.4, color=PAL["aia_dark"], fontweight="bold")
+    ax_ig.text(76, ymax_ig * 0.95, "C2 Expansion Peak\n($t_0 + 48\\,\\mathrm{min}$, 12.5%)", ha="center", va="top", fontsize=7.4, color=PAL["joint_dark"], fontweight="bold")
+    ax_ig.text(200, ymax_ig * 0.56, "Sustained\nDimming", ha="center", va="top", fontsize=7.4, color=PAL["teal"], fontweight="bold")
     ax_ig.set_xlim(-28, 246)
     ax_ig.set_xticks([-24, 0, 60, 120, 180, 240])
-    ax_ig.set_xlabel("Time Relative to t0 (min)")
-    ax_ig.set_ylabel("Temporal IG Attribution Share (%)")
-    _panel_title(ax_ig, "(a)", "Two-Stage Dual-Source Temporal Attribution")
-    ax_ig.legend(loc="upper right", fontsize=7.25)
+    ax_ig.set_xlabel("Time Relative to $t_0$ (min)")
+    ax_ig.set_ylabel("Normalized Temporal IG Share (%)")
+    panel_title(ax_ig, "(a)", "Two-Stage Temporal IG Attribution ($n=94$)")
+    ax_ig.legend(loc="upper right", fontsize=7.4)
 
-    # (b) Observation window: Stage-1 PR-AUC (single clean curve + seed SD)
-    _despine(ax_cls)
+    style_apj_ax(ax_cls)
     hrs = df_win["Cutoff_Hours"].to_numpy()
     pr_e = df_win["Ens_PR_AUC"].to_numpy()
     pr_sd = df_win["Std_PR_AUC"].to_numpy()
-    ax_cls.plot(hrs, pr_e, color=PAL["joint"], marker="o", markersize=6.0, linewidth=2.35, zorder=5,
-                label="Joint AIA+C2 (SC25 PR-AUC ± Seed SD)")
+    ax_cls.axhline(pr_e[-1], color=PAL["muted"], ls=":", lw=0.95, zorder=1, label=f"Full 4.0-h Window ({pr_e[-1]:.3f})")
+    ax_cls.plot(hrs, pr_e, color=PAL["joint"], marker="o", markersize=5.8, markeredgecolor=PAL["ink"], linewidth=2.25, zorder=5,
+                label="Joint AIA+C2 ($\\pm$Seed SD)")
     ax_cls.fill_between(hrs, np.maximum(0, pr_e - pr_sd), np.minimum(1, pr_e + pr_sd), color=PAL["joint"], alpha=0.16, zorder=2)
     pct_early = pr_e[0] / max(pr_e[-1], 1e-6) * 100.0
     ax_cls.annotate(
-        f"+0.5 h: {pr_e[0]:.3f}\n({pct_early:.1f}% of 4 h PR-AUC)",
-        xy=(hrs[0], pr_e[0]), xytext=(1.18, pr_e[0] - 0.048),
-        arrowprops={"arrowstyle": "->", "color": PAL["joint_edge"], "lw": 1.1},
-        fontsize=7.7, fontweight="bold", color=PAL["joint_edge"],
-        bbox={"boxstyle": "round,pad=0.28", "facecolor": "white", "alpha": 0.94, "edgecolor": "#E59866"},
+        f"$+0.5\\,\\mathrm{{h}}$: {pr_e[0]:.3f}\n({pct_early:.1f}% of 4-h PR-AUC)",
+        xy=(hrs[0], pr_e[0]), xytext=(1.15, 0.435),
+        arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.05},
+        fontsize=7.8, fontweight="bold", color=PAL["joint_dark"],
+        bbox={"boxstyle": "round,pad=0.28", "facecolor": "white", "alpha": 0.94, "edgecolor": "#FDBA74"},
     )
     ax_cls.set_xticks([0.5, 1.0, 1.5, 2.0, 3.0, 4.0])
-    ax_cls.set_xlabel("Observation Window After t0 (h)")
-    ax_cls.set_ylabel("Step-1 Arrival PR-AUC  [Higher is Better]")
-    ax_cls.set_ylim(0.41, 0.56)
-    _panel_title(ax_cls, "(b)", "Observation Window: Step-1 Arrival PR-AUC")
-    ax_cls.legend(loc="lower right", fontsize=7.7)
+    ax_cls.set_xlim(0.32, 4.18)
+    ax_cls.set_ylim(0.41, 0.555)
+    ax_cls.set_xlabel("Observation Window After $t_0$ (h)")
+    ax_cls.set_ylabel("SC25 Stage-1 Arrival PR-AUC")
+    panel_title(ax_cls, "(b)", "Window Convergence: Stage-1 PR-AUC")
+    ax_cls.legend(loc="lower right", fontsize=7.6)
 
-    # (c) Observation window: Stage-2 Transit MAE
-    _despine(ax_tt)
+    style_apj_ax(ax_tt)
     tt_all = df_win["Ens_TT_Prim_MAE"].to_numpy()
     tt_all_sd = df_win["Std_TT_Prim_MAE"].to_numpy()
     tt_iso = df_win["Ens_TT_Strict_MAE"].to_numpy()
     tt_iso_sd = df_win["Std_TT_Strict_MAE"].to_numpy()
-    ax_tt.plot(hrs, tt_all, color=PAL["joint"], marker="o", markersize=5.8, linewidth=2.3, label="All Primary Hits (n=65)")
-    ax_tt.fill_between(hrs, tt_all - tt_all_sd, tt_all + tt_all_sd, color=PAL["joint"], alpha=0.16)
-    ax_tt.plot(hrs, tt_iso, color=PAL["green"], marker="^", markersize=5.8, linewidth=2.1, linestyle="-.", label="Isolated Single-Source (n=36)")
-    ax_tt.fill_between(hrs, tt_iso - tt_iso_sd, tt_iso + tt_iso_sd, color=PAL["green"], alpha=0.15)
-    y_lo = min(9.2, float((tt_iso - tt_iso_sd).min()) - 1.55)
-    y_hi = max(float((tt_all + tt_all_sd).max()), float((tt_iso + tt_iso_sd).max())) * 1.12
-    ax_tt.set_ylim(y_lo, y_hi)
+    ax_tt.axvline(2.0, color=PAL["teal"], ls="--", lw=0.95, alpha=0.65, zorder=1)
+    ax_tt.plot(hrs, tt_all, color=PAL["joint"], marker="o", markersize=5.6, markeredgecolor=PAL["ink"], linewidth=2.2, zorder=5, label="All Primary Hits ($n=65$)")
+    ax_tt.fill_between(hrs, tt_all - tt_all_sd, tt_all + tt_all_sd, color=PAL["joint"], alpha=0.15, zorder=2)
+    ax_tt.plot(hrs, tt_iso, color=PAL["teal"], marker="^", markersize=5.8, markeredgecolor=PAL["ink"], linewidth=2.05, linestyle="-.", zorder=6, label="Isolated Single-Source ($n=36$)")
+    ax_tt.fill_between(hrs, tt_iso - tt_iso_sd, tt_iso + tt_iso_sd, color=PAL["teal"], alpha=0.14, zorder=2)
     ax_tt.annotate(
-        f"Iso MAE: {tt_iso[0]:.1f}h → {tt_iso[-1]:.2f}h\n({tt_iso[-1]-tt_iso[0]:+.2f} h)",
-        xy=(hrs[-1], tt_iso[-1]), xytext=(1.55, y_lo + 0.45),
-        arrowprops={"arrowstyle": "->", "color": "#117A65", "lw": 1.05},
-        fontsize=7.6, fontweight="bold", color="#117A65",
-        bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.92, "edgecolor": "#76D7C4"},
+        f"$+2.0\\,\\mathrm{{h}}$ knee: {tt_iso[3]:.2f} h\n($-4.17\\,\\mathrm{{h}}$ from $+0.5\\,\\mathrm{{h}}$)",
+        xy=(2.0, tt_iso[3]), xytext=(1.62, 14.85),
+        arrowprops={"arrowstyle": "->", "color": PAL["teal"], "lw": 1.05},
+        fontsize=7.7, fontweight="bold", color=PAL["teal"],
+        bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.94, "edgecolor": "#99F6E4"},
     )
     ax_tt.set_xticks([0.5, 1.0, 1.5, 2.0, 3.0, 4.0])
-    ax_tt.set_xlabel("Observation Window After t0 (h)")
-    ax_tt.set_ylabel("Step-2 Transit MAE (h)  [Lower is Better]")
-    _panel_title(ax_tt, "(c)", "Observation Window: Step-2 Transit Error")
-    ax_tt.legend(loc="upper right", fontsize=7.9)
+    ax_tt.set_xlim(0.32, 4.18)
+    ax_tt.set_ylim(9.1, 18.8)
+    ax_tt.set_xlabel("Observation Window After $t_0$ (h)")
+    ax_tt.set_ylabel("SC25 Stage-2 Transit MAE (h)")
+    panel_title(ax_tt, "(c)", "Window Convergence: Stage-2 Transit MAE")
+    ax_tt.legend(loc="upper right", fontsize=7.6)
 
-    out_png = out_dir / "Fig5_temporal_attribution.png"
-    fig.savefig(out_png, dpi=450, bbox_inches="tight", pad_inches=0.12, facecolor="white")
-    plt.close(fig)
-    print(f"[Plot] Saved {out_png}")
+    save_apj_pair(fig, "Fig5_temporal_attribution", out_dir)
 
 
 def compute_spatial_ig_maps(
@@ -549,7 +509,8 @@ def plot_fig6_spatial_cases(
     ref_aia_peak = float(np.percentile(aia_peaks_pos, 65.0)) if aia_peaks_pos else None
     ref_c2_peak = float(np.percentile(c2_peaks_all, 65.0)) if c2_peaks_all else None
 
-    fig = plt.figure(figsize=(11.8, 3.45 * len(case_payloads) + 0.65), constrained_layout=True)
+    apply_apj_rcparams()
+    fig = plt.figure(figsize=(11.8, 3.48 * len(case_payloads) + 0.72), constrained_layout=True)
     subfigs = fig.subfigures(len(case_payloads) + 1, 1, height_ratios=[1.0] * len(case_payloads) + [0.13], hspace=0.04)
     im_base_ref = None
     cmap_ig = plt.cm.inferno
@@ -557,11 +518,12 @@ def plot_fig6_spatial_cases(
     for ci, (tag_title, row_s, cid, c2_seq, aia_seq, ig_c2, ig_aia) in enumerate(case_payloads):
         h_sz = c2_seq.shape[-1]
         ctr = (h_sz - 1) / 2.0
-        hdr = f"{tag_title}  |  {cid} ({row_s['t0_utc']})  |  P(Joint)={row_s['ens_prob']:.2f} vs. C2={row_s['c2_prob']:.2f} / AIA={row_s['aia_prob']:.2f}"
+        t0_str = str(row_s["t0_utc"]).replace("T", " ").replace("Z", " UT")
+        hdr = f"{tag_title}  |  {cid} ({t0_str})  |  $\\hat{{P}}(\\mathrm{{Joint}})={row_s['ens_prob']:.2f}$ vs. $\\mathrm{{C2}}={row_s['c2_prob']:.2f}$, $\\mathrm{{AIA}}={row_s['aia_prob']:.2f}$"
         if int(row_s["is_hit_all_members"]) == 1 and pd.notna(row_s.get("transit_hours_arrival")):
-            hdr += f"  |  Pred TT={row_s['ens_transit_hours']:.1f}h (Obs={row_s['transit_hours_arrival']:.1f}h)"
+            hdr += f"  |  Pred $\\hat{{T}}={row_s['ens_transit_hours']:.1f}\\,\\mathrm{{h}}$ (Obs $T={row_s['transit_hours_arrival']:.1f}\\,\\mathrm{{h}}$)"
         sf = subfigs[ci]
-        sf.suptitle(hdr, fontsize=9.5, fontweight="bold", x=0.015, ha="left", color="#1C2833")
+        sf.suptitle(hdr, fontsize=9.5, fontweight="bold", x=0.015, ha="left", color=PAL["ink"])
         axs = sf.subplots(2, len(snap_idx))
 
         for sj, si in enumerate(snap_idx):
@@ -577,7 +539,7 @@ def plot_fig6_spatial_cases(
                 lv_a = [v for v in (0.48, 0.76) if v < float(ig_a_norm.max()) - 0.02]
                 if lv_a:
                     ax_a.contour(ig_a_norm, levels=lv_a, colors=["#F4D03F", "#FF5733"][: len(lv_a)], linewidths=0.75, alpha=0.9)
-            ax_a.add_patch(Circle((ctr, ctr), radius=0.385 * h_sz, fill=False, edgecolor="#58D68D", linestyle="--", linewidth=0.8, alpha=0.85))
+            ax_a.add_patch(Circle((ctr, ctr), radius=0.385 * h_sz, fill=False, edgecolor="#58D68D", linestyle="--", linewidth=0.85, alpha=0.88))
 
             ax_c.imshow(c2_seq[si, 1], cmap="Greys_r", vmin=-3.0, vmax=3.2)
             ig_c_norm = _normalize_fov_ig(ig_c2[si], mode="c2", ref_peak=ref_c2_peak)
@@ -588,32 +550,36 @@ def plot_fig6_spatial_cases(
                 lv_c = [v for v in (0.48, 0.76) if v < float(ig_c_norm.max()) - 0.02]
                 if lv_c:
                     ax_c.contour(ig_c_norm, levels=lv_c, colors=["#F4D03F", "#FF5733"][: len(lv_c)], linewidths=0.75, alpha=0.9)
-            ax_c.add_patch(Circle((ctr, ctr), radius=0.195 * h_sz, fill=True, facecolor="#17202A", edgecolor="white", linewidth=0.75))
-            ax_c.add_patch(Circle((ctr, ctr), radius=0.095 * h_sz, fill=False, edgecolor="white", linestyle=":", linewidth=0.65))
+            ax_c.add_patch(Circle((ctr, ctr), radius=0.195 * h_sz, fill=True, facecolor="#17202A", edgecolor="white", linewidth=0.80))
+            ax_c.add_patch(Circle((ctr, ctr), radius=0.095 * h_sz, fill=False, edgecolor="white", linestyle=":", linewidth=0.70))
 
             for ax_x in (ax_a, ax_c):
                 ax_x.set_xticks([])
                 ax_x.set_yticks([])
-            ax_a.set_title(f"t0 {tm:+d} min", fontsize=8.8, fontweight="bold")
+                for sp_side in ("top", "right", "bottom", "left"):
+                    ax_x.spines[sp_side].set_linewidth(0.85)
+                    ax_x.spines[sp_side].set_color(PAL["ink"])
+            ax_a.set_title(f"$t_0 + {tm}\\,\\mathrm{{min}}$", fontsize=9.1, fontweight="bold", pad=4)
             if sj == 0:
-                ax_a.set_ylabel("AIA 193 Å\n+ Spatial IG", fontsize=8.5, fontweight="bold")
-                ax_c.set_ylabel("LASCO C2\n+ Spatial IG", fontsize=8.5, fontweight="bold")
+                ax_a.set_ylabel("AIA 193 $\\mathrm{\\AA}$\n(BaseRatio + IG)", fontsize=8.6, fontweight="bold")
+                ax_c.set_ylabel("LASCO C2\n(BaseDiff + IG)", fontsize=8.6, fontweight="bold")
 
     cbar_sf = subfigs[-1]
     if im_base_ref is not None:
-        cax1 = cbar_sf.add_axes([0.08, 0.50, 0.37, 0.28])
+        cax1 = cbar_sf.add_axes([0.08, 0.52, 0.37, 0.26])
         cb1 = fig.colorbar(im_base_ref, cax=cax1, orientation="horizontal")
-        cb1.set_label("Normalized Base-Difference Intensity (AIA 193 Å / LASCO C2)", fontsize=8.4)
+        cb1.ax.tick_params(direction="in", labelsize=8.2)
+        cb1.outline.set_linewidth(0.85)
+        cb1.set_label("Standardized Base-Difference Intensity (AIA 193 $\\mathrm{\\AA}$ / LASCO C2)", fontsize=8.6)
     sm_ig = plt.cm.ScalarMappable(cmap="inferno", norm=plt.Normalize(vmin=0.0, vmax=1.0))
     sm_ig.set_array([])
-    cax2 = cbar_sf.add_axes([0.55, 0.50, 0.37, 0.28])
+    cax2 = cbar_sf.add_axes([0.55, 0.52, 0.37, 0.26])
     cb2 = fig.colorbar(sm_ig, cax=cax2, orientation="horizontal")
-    cb2.set_label("Normalized Spatial Integrated Gradients (IG Attribution)", fontsize=8.4)
+    cb2.ax.tick_params(direction="in", labelsize=8.2)
+    cb2.outline.set_linewidth(0.85)
+    cb2.set_label("Normalized Spatial Integrated Gradients (IG Attribution)", fontsize=8.6)
 
-    out_png = out_dir / "Fig6_spatial_cases.png"
-    fig.savefig(out_png, dpi=450, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"[Plot] Saved {out_png}")
+    save_apj_pair(fig, "Fig6_spatial_cases", out_dir)
 
 
 def main() -> None:
