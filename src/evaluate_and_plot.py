@@ -317,20 +317,28 @@ def build_fig2(cat: pd.DataFrame, pred_dir: Path, out_dir: Path) -> None:
     fn = int(((pred_a == 0) & (y_a == 1)).sum())
     rec_op, prec_op = tp / max(tp + fn, 1), tp / max(tp + fp, 1)
     f1_op = 2 * prec_op * rec_op / max(prec_op + rec_op, 1e-12)
-    ax_pr.scatter([rec_op], [prec_op], s=72, color=PAL["joint"], edgecolors=PAL["ink"], linewidth=1.0, zorder=9,
-                  label=f"Fixed Threshold $\\theta^*$ ($F_1 = {f1_op:.3f}$)")
+    ax_pr.scatter([rec_op], [prec_op], s=74, color=PAL["joint"], edgecolors=PAL["ink"], linewidth=1.0, zorder=9,
+                  label=f"Threshold $\\theta^*={thr_m:.3f}$ ($F_1={f1_op:.3f}$)")
+    ax_pr.annotate(
+        f"POD = {rec_op*100:.1f}%\nPrec = {prec_op*100:.1f}%",
+        xy=(rec_op, prec_op), xytext=(0.45, 0.56),
+        arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 0.95},
+        fontsize=7.5, color=PAL["joint_dark"],
+        bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": "#FDBA74", "alpha": 0.94}, zorder=9,
+    )
     ax_pr.set_xlim(0.0, 1.0)
     ax_pr.set_ylim(0.0, 1.02)
     ax_pr.set_xlabel("Recall (Probability of Detection, POD)")
     ax_pr.set_ylabel("Precision ($1 - \\mathrm{FAR}$)")
     panel_title(ax_pr, "(a)", "Stage-1 Precision–Recall Curves (SC25, $N=1{,}103$)")
-    ax_pr.legend(loc="upper right", fontsize=8.0)
+    ax_pr.legend(loc="upper right", fontsize=7.9)
 
     style_apj_ax(ax_cal)
     p_raw = 1.0 / (1.0 + np.exp(-np.clip(df_sc25["ens_logit"].to_numpy(), -30, 30)))
-    lim_cal = 0.72
+    lim_cal = 0.70
     ax_cal.plot([0, lim_cal], [0, lim_cal], color=PAL["ink"], linestyle="--", linewidth=1.05, label="Ideal 1:1 Calibration", zorder=2)
     ax_cal.fill_between([0, lim_cal], [-0.04, lim_cal - 0.04], [0.04, lim_cal + 0.04], color="#E2E8F0", alpha=0.45, zorder=1)
+    bs_clim = base_prior * (1.0 - base_prior)
     for p_arr, nm, col, mk, ls in [
         (p_raw, "Uncalibrated", PAL["amber"], "s", "--"),
         (p_a, "Joint AIA+C2 (Calibrated)", PAL["joint"], "o", "-"),
@@ -346,18 +354,20 @@ def build_fig2(cat: pd.DataFrame, pred_dir: Path, out_dir: Path) -> None:
                 pt_l.append(y_mean)
                 se_l.append(float(np.sqrt(max(y_mean * (1.0 - y_mean), 1e-4) / m_b.sum())))
         bs = float(np.mean((p_arr - y_a) ** 2))
+        bss = 1.0 - bs / bs_clim
         if mk == "o":
-            ax_cal.errorbar(pp_l, pt_l, yerr=se_l, fmt=mk, markersize=5.6, color=col, linestyle=ls,
-                            linewidth=2.1, elinewidth=0.95, capsize=2.5, zorder=6, label=f"{nm} ($\\mathrm{{BS}} = {bs:.4f}$)")
+            ax_cal.errorbar(pp_l, pt_l, yerr=se_l, fmt=mk, markersize=5.8, color=col, linestyle=ls,
+                            linewidth=2.15, elinewidth=0.95, capsize=2.6, zorder=6,
+                            label=f"{nm} ($\\mathrm{{BS}}={bs:.4f}$, $\\mathrm{{BSS}}={bss:.3f}$)")
         else:
             ax_cal.plot(pp_l, pt_l, marker=mk, markersize=5.2, color=col, linestyle=ls,
-                        linewidth=1.75, zorder=4, label=f"{nm} ($\\mathrm{{BS}} = {bs:.4f}$)")
+                        linewidth=1.75, zorder=4, label=f"{nm} ($\\mathrm{{BS}}={bs:.4f}$)")
     ax_cal.set_xlim(0.0, lim_cal)
     ax_cal.set_ylim(0.0, lim_cal)
     ax_cal.set_xlabel("Predicted Arrival Probability $\\hat{P}(\\mathrm{Hit})$")
     ax_cal.set_ylabel("Observed Arrival Frequency")
     panel_title(ax_cal, "(b)", "Stage-1 Probability Calibration Reliability (SC25)")
-    ax_cal.legend(loc="upper left", fontsize=8.0)
+    ax_cal.legend(loc="upper left", fontsize=7.85)
 
     ins = ax_cal.inset_axes([0.50, 0.09, 0.46, 0.27])
     style_apj_ax(ins, grid_axis="none", minor_x=False, minor_y=False)
@@ -397,6 +407,7 @@ def build_fig2(cat: pd.DataFrame, pred_dir: Path, out_dir: Path) -> None:
 
     mae_sc25_iso, r_sc25_iso = float(np.mean(np.abs(yp[st] - yt[st]))), float(np.corrcoef(yp[st], yt[st])[0, 1])
     mae_sc25_all = float(np.mean(np.abs(yp - yt)))
+    bias_sc25_all = float(np.mean(yp - yt))
     st_cv = cv_prim["is_hit_strict_single"].fillna(0).astype(int).to_numpy() == 1
     yt_cv_iso, yp_cv_iso = cv_prim.loc[st_cv, "transit_hours_arrival"].to_numpy(), cv_prim.loc[st_cv, "cv_transit_hours"].to_numpy()
     mae_cv_iso, r_cv_iso = float(np.mean(np.abs(yp_cv_iso - yt_cv_iso))), float(np.corrcoef(yp_cv_iso, yt_cv_iso)[0, 1])
@@ -406,9 +417,15 @@ def build_fig2(cat: pd.DataFrame, pred_dir: Path, out_dir: Path) -> None:
         f"5-Fold CV Isolated ($n=115$): $\\mathrm{{MAE}} = {mae_cv_iso:.2f}\\,\\mathrm{{h}}$ ($r = {r_cv_iso:.3f}$)\n"
         f"5-Fold CV All Primary ($n=151$): $\\mathrm{{MAE}} = {mae_cv_all:.2f}\\,\\mathrm{{h}}$\n"
         f"SC25 Isolated ($n=36$): $\\mathrm{{MAE}} = {mae_sc25_iso:.2f}\\,\\mathrm{{h}}$ ($r = {r_sc25_iso:.3f}$)\n"
-        f"SC25 All Primary ($n=65$): $\\mathrm{{MAE}} = {mae_sc25_all:.2f}\\,\\mathrm{{h}}$",
-        transform=ax_tt.transAxes, va="top", ha="left", fontsize=8.0,
-        bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "alpha": 0.94, "edgecolor": "#CBD5E1"},
+        f"SC25 All Primary ($n=65$): $\\mathrm{{MAE}} = {mae_sc25_all:.2f}\\,\\mathrm{{h}}$ (bias $+{bias_sc25_all:.2f}\\,\\mathrm{{h}}$)",
+        transform=ax_tt.transAxes, va="top", ha="left", fontsize=7.85,
+        bbox={"boxstyle": "round,pad=0.34", "facecolor": "white", "alpha": 0.94, "edgecolor": "#CBD5E1"},
+    )
+    ax_tt.annotate(
+        "Earlier-than-SC24 arrivals\n(SC25 preconditioning)",
+        xy=(46.0, 68.5), xytext=(24.0, 88.5),
+        arrowprops={"arrowstyle": "->", "color": "#9A3412", "lw": 0.90, "alpha": 0.85},
+        fontsize=7.3, style="italic", color="#9A3412", ha="left", va="top",
     )
     ax_tt.set_xlim(18, 124)
     ax_tt.set_ylim(18, 124)
@@ -426,17 +443,21 @@ def build_fig2(cat: pd.DataFrame, pred_dir: Path, out_dir: Path) -> None:
     t_dbm = np.array([solve_1d_dbm_hours(v) for v in iso_sub["cdaw_linear_speed_kms"].to_numpy()])
     ae_dbm = np.abs(t_dbm - iso_sub["transit_hours_arrival"].to_numpy())
 
+    grid_x = np.linspace(0.0, 42.0, 420)
+    ecdf_iso_g = np.array([np.mean(ae_iso <= gx) * 100.0 for gx in grid_x])
+    ecdf_dbm_g = np.array([np.mean(ae_dbm <= gx) * 100.0 for gx in grid_x])
+    ax_ecdf.fill_between(grid_x, ecdf_dbm_g, ecdf_iso_g, where=(ecdf_iso_g >= ecdf_dbm_g), color=PAL["joint"], alpha=0.09, zorder=1)
     for arr, col, ls, lw, lbl, zd in [
         (ae_det, PAL["teal"], "-", 2.2, f"Two-Stage Hits ($n={len(ae_det)}$, $\\mathrm{{MAE}}={ae_det.mean():.2f}\\,\\mathrm{{h}}$)", 7),
         (ae_iso, PAL["joint"], "-", 2.25, f"All Isolated CMEs ($n={len(ae_iso)}$, $\\mathrm{{MAE}}={ae_iso.mean():.2f}\\,\\mathrm{{h}}$)", 6),
         (ae_all, PAL["aia"], "--", 1.65, f"All Primary CMEs ($n={len(ae_all)}$, $\\mathrm{{MAE}}={ae_all.mean():.2f}\\,\\mathrm{{h}}$)", 5),
-        (ae_dbm, PAL["clim"], ":", 1.75, f"Single-View 1D DBM ($n={len(ae_dbm)}$, $\\mathrm{{MAE}}={ae_dbm.mean():.2f}\\,\\mathrm{{h}}$)", 3),
+        (ae_dbm, PAL["clim"], ":", 1.85, f"Single-View 1D DBM ($n={len(ae_dbm)}$, $\\mathrm{{MAE}}={ae_dbm.mean():.2f}\\,\\mathrm{{h}}$)", 3),
     ]:
         xs = np.concatenate([[0.0], np.sort(arr), [46.0]])
         ys = np.concatenate([[0.0], np.arange(1, len(arr) + 1) / len(arr) * 100.0, [100.0]])
         ax_ecdf.step(xs, ys, where="post", color=col, linestyle=ls, linewidth=lw, label=lbl, zorder=zd)
 
-    lbl_offsets = {6.0: (0.95, -5.8), 12.0: (0.95, -6.5), 24.0: (0.95, -5.8)}
+    lbl_offsets = {6.0: (1.0, -5.8), 12.0: (1.0, -6.5), 24.0: (1.0, -5.8)}
     for thr_h, col_m in [(6.0, "#475569"), (12.0, PAL["joint_dark"]), (24.0, "#475569")]:
         pct_iso = float(np.mean(ae_iso <= thr_h) * 100.0)
         ax_ecdf.axvline(thr_h, color=col_m, linestyle="--", linewidth=0.85, alpha=0.55, zorder=2)
@@ -449,6 +470,8 @@ def build_fig2(cat: pd.DataFrame, pred_dir: Path, out_dir: Path) -> None:
             fontsize=7.7, color=PAL["ink"], fontweight="bold" if thr_h == 12.0 else "normal",
             bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "edgecolor": "none", "alpha": 0.90}, zorder=9,
         )
+    ax_ecdf.text(18.2, 50.5, f"$-{ae_dbm.mean() - ae_iso.mean():.2f}\\,\\mathrm{{h}}$ MAE\nvs. 1D DBM",
+                 fontsize=7.5, style="italic", color=PAL["joint_dark"], ha="center", va="center")
     ax_ecdf.plot(ae_iso, np.full_like(ae_iso, 1.8), "|", color=PAL["joint"], alpha=0.55, markersize=5.0, zorder=4)
     ax_ecdf.set_xlim(0.0, 42.0)
     ax_ecdf.set_ylim(0.0, 104.0)
@@ -509,15 +532,21 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
         ax_a.scatter([pr_sc25], [y_sc], color="white", edgecolors=col, marker="D", s=46 if lbl != "Joint AIA+C2" else 60, lw=1.6, zorder=6)
         ax_a.text(pr_sc25 + pr_sc25_sd + 0.010, y_sc, f"{pr_sc25:.3f}" + ("*" if lbl == "Joint AIA+C2" else ""), va="center", ha="left", fontsize=8.1,
                   fontweight="bold" if lbl == "Joint AIA+C2" else "normal", color=PAL["joint_dark"] if lbl == "Joint AIA+C2" else PAL["muted"])
-    ax_a.axvline(0.0732, color=PAL["clim"], ls=":", lw=1.0, zorder=1)
-    ax_a.text(0.077, 0.08, "5-Fold Base\nRate (0.073)", fontsize=7.1, color=PAL["muted"], va="bottom")
+    ax_a.axvline(0.0732, color=PAL["clim"], ls=":", lw=1.05, zorder=1)
+    ax_a.text(0.082, 3.45, "5-Fold Base Rate\n(0.073)", fontsize=7.2, color=PAL["muted"], va="top", ha="left")
+    ax_a.text(
+        0.598, 2.52,
+        "$\\Delta = +0.072$ vs. AIA ($p=0.003$)\n$\\Delta = +0.245$ vs. C2 ($p<0.001$)",
+        fontsize=7.3, color=PAL["joint_dark"], ha="right", va="center",
+        bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFF7ED", "edgecolor": "#FDBA74", "alpha": 0.94},
+    )
     ax_a.set_yticks(np.arange(len(ordered)))
     ax_a.set_yticklabels([o[0] for o in ordered], fontsize=9.2)
     for tl in ax_a.get_yticklabels():
         if tl.get_text() == "Joint AIA+C2":
             tl.set_fontweight("bold")
             tl.set_color(PAL["joint_dark"])
-    ax_a.set_xlim(0.04, 0.61)
+    ax_a.set_xlim(0.04, 0.615)
     ax_a.set_ylim(-0.55, 3.60)
     ax_a.set_xlabel("Stage-1 Earth-Arrival PR-AUC")
     panel_title(ax_a, "(a)", "Stage-1 Ablations: Forest & CI Comparison")
@@ -550,10 +579,10 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
         m_iso, m_prim = float(ae_iso.mean()), float(ae_prim.mean())
         ax_b.scatter([m_iso], [idx - 0.05], marker="D", s=44, color=col, edgecolors=PAL["ink"], lw=0.85, zorder=7)
         ax_b.scatter([m_prim], [idx - 0.05], marker="s", s=34, color="white", edgecolors=col, lw=1.35, zorder=6)
-        ax_b.text(43.6, idx + 0.06, f"Iso: {m_iso:.2f} h" + ("*" if lbl == "Joint AIA+C2" else "") + f"  (All: {m_prim:.2f} h)",
-                  va="center", ha="right", fontsize=7.85, fontweight="bold" if lbl == "Joint AIA+C2" else "normal",
+        ax_b.text(43.8, idx + 0.13, f"Iso: {m_iso:.2f} h" + ("*" if lbl == "Joint AIA+C2" else "") + f"  (All: {m_prim:.2f} h)",
+                  va="center", ha="right", fontsize=7.8, fontweight="bold" if lbl == "Joint AIA+C2" else "normal",
                   color=PAL["joint_dark"] if lbl == "Joint AIA+C2" else PAL["ink"],
-                  bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "edgecolor": "none", "alpha": 0.88})
+                  bbox={"boxstyle": "round,pad=0.14", "facecolor": "white", "edgecolor": "none", "alpha": 0.90}, zorder=8)
     ax_b.set_yticks(np.arange(len(rain_order)))
     ax_b.set_yticklabels([r[0] for r in rain_order], fontsize=9.2)
     for tl in ax_b.get_yticklabels():
@@ -561,14 +590,14 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
             tl.set_fontweight("bold")
             tl.set_color(PAL["joint_dark"])
     ax_b.set_xlim(0.0, 44.8)
-    ax_b.set_ylim(-0.46, 3.55)
+    ax_b.set_ylim(-0.42, 3.92)
     ax_b.set_xlabel("Stage-2 Absolute Transit-Time Error $|\\hat{T} - T|$ (h)")
     panel_title(ax_b, "(b)", "Stage-2 Error Distributions (5-Fold CV, $n=115 / 151$)")
     ax_b.legend(handles=[
-        Line2D([0], [0], marker="D", color="none", markerfacecolor=PAL["joint"], markeredgecolor=PAL["ink"], markersize=5.8, label="Isolated Mean MAE ($n=115$)"),
-        Line2D([0], [0], marker="s", color="none", markerfacecolor="white", markeredgecolor=PAL["joint"], markeredgewidth=1.3, markersize=5.4, label="All Primary Mean MAE ($n=151$)"),
-        Line2D([0], [0], color=PAL["ink"], lw=1.6, label="Median & IQR Box"),
-    ], loc="lower right", fontsize=7.4)
+        Line2D([0], [0], marker="D", color="none", markerfacecolor=PAL["joint"], markeredgecolor=PAL["ink"], markersize=5.4, label="Isolated Mean ($n=115$)"),
+        Line2D([0], [0], marker="s", color="none", markerfacecolor="white", markeredgecolor=PAL["joint"], markeredgewidth=1.3, markersize=5.0, label="All Primary ($n=151$)"),
+        Line2D([0], [0], color=PAL["ink"], lw=1.6, label="Median & IQR"),
+    ], loc="upper center", ncol=3, fontsize=7.15, columnspacing=0.9, handletextpad=0.4)
 
     style_apj_ax(ax_c, grid_axis="x", minor_y=False)
     for idx, (lbl, col) in enumerate(rain_order):
@@ -594,23 +623,29 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
                   fontweight="bold" if lbl == "Joint AIA+C2" else "normal",
                   color=PAL["joint_dark"] if lbl == "Joint AIA+C2" else PAL["muted"],
                   bbox={"boxstyle": "round,pad=0.15", "facecolor": "#F8FAFC", "edgecolor": "#E2E8F0"})
+    ax_c.annotate(
+        "Removing frame order collapses\ncross-cycle correlation ($0.476 \\rightarrow 0.305$)",
+        xy=(0.38, 0.06), xytext=(0.245, 0.62),
+        arrowprops={"arrowstyle": "->", "color": PAL["abl"], "lw": 0.95},
+        fontsize=7.3, style="italic", color=PAL["abl"],
+        bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#CBD5E1", "alpha": 0.94},
+    )
     ax_c.set_yticks(np.arange(len(rain_order)))
     ax_c.set_yticklabels([r[0] for r in rain_order], fontsize=9.2)
     for tl in ax_c.get_yticklabels():
         if tl.get_text() == "Joint AIA+C2":
             tl.set_fontweight("bold")
             tl.set_color(PAL["joint_dark"])
-    ax_c.set_xlim(0.22, 0.875)
+    ax_c.set_xlim(0.22, 0.885)
     ax_c.set_ylim(-0.55, 3.55)
     ax_c.set_xlabel("Isolated Transit-Time Pearson Correlation $r$")
     panel_title(ax_c, "(c)", "Stage-2 Correlation & Cross-Cycle Stability")
     ax_c.legend(handles=[
         Line2D([0], [0], marker="o", color="none", markerfacecolor=PAL["ink"], markeredgecolor=PAL["ink"], markersize=6.0, label="5-Fold CV ($n=115$)"),
         Line2D([0], [0], marker="D", color="none", markerfacecolor="white", markeredgecolor=PAL["ink"], markeredgewidth=1.5, markersize=5.5, label="SC25 Independent ($n=36$)"),
-    ], loc="lower left", fontsize=7.7)
+    ], loc="upper left", fontsize=7.65)
 
     style_apj_ax(ax_d)
-    ax_d.axvspan(10.85, 9.75, ymin=0.70, ymax=1.0, color="#FEF3C7", alpha=0.35, zorder=0)
     pts = {}
     for lbl, _, col in ordered:
         db = cv_map[lbl]
@@ -624,8 +659,8 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
     for lbl in ("C2-Only", "AIA-Only", "Time-Averaged"):
         xi, yi, _, _, _ = pts[lbl]
         ax_d.annotate("", xy=(xj, yj), xytext=(xi, yi),
-                      arrowprops={"arrowstyle": "-|>", "color": "#94A3B8", "lw": 1.15, "ls": "--", "alpha": 0.80, "shrinkA": 9, "shrinkB": 13}, zorder=2)
-    off_map = {"Joint AIA+C2": ("right", (-10, -22)), "AIA-Only": ("left", (12, -16)), "C2-Only": ("left", (10, 6)), "Time-Averaged": ("left", (10, -14))}
+                      arrowprops={"arrowstyle": "-|>", "color": "#94A3B8", "lw": 1.15, "ls": "--", "alpha": 0.78, "shrinkA": 9, "shrinkB": 13}, zorder=2)
+    off_map = {"Joint AIA+C2": ("right", (-24, 15)), "AIA-Only": ("left", (12, -16)), "C2-Only": ("left", (12, 5)), "Time-Averaged": ("left", (12, -14))}
     for lbl, (xm, ym, xse, yse, col) in pts.items():
         is_j = lbl == "Joint AIA+C2"
         ax_d.errorbar([xm], [ym], xerr=[xse], yerr=[yse], fmt="none", ecolor=col, elinewidth=1.25, capsize=3.0, alpha=0.88, zorder=4)
@@ -633,10 +668,11 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
         ha_t, oxy = off_map[lbl]
         ax_d.annotate(f"{lbl}\n($\\mathrm{{PR\\text{{-}}AUC}}={ym:.3f}$, ${xm:.2f}\\,\\mathrm{{h}}$)", (xm, ym), xytext=oxy, textcoords="offset points",
                       ha=ha_t, fontsize=8.0, fontweight="bold" if is_j else "normal", color=PAL["joint_dark"] if is_j else PAL["ink"],
-                      bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#E2E8F0" if is_j else "none", "alpha": 0.90}, zorder=8)
+                      bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#FDBA74" if is_j else "none", "alpha": 0.92}, zorder=8)
+    ax_d.text(9.84, 0.478, "Optimal Two-Stage Corner $\\nearrow$", fontsize=7.6, style="italic", color=PAL["joint_dark"], ha="right", va="top")
     ax_d.invert_xaxis()
     ax_d.set_xlim(13.25, 9.75)
-    ax_d.set_ylim(0.13, 0.49)
+    ax_d.set_ylim(0.13, 0.495)
     ax_d.set_xlabel("5-Fold CV Isolated Transit MAE (h)  [$\\rightarrow$ Lower Error]")
     ax_d.set_ylabel("5-Fold CV Arrival PR-AUC  [$\\uparrow$ Higher Skill]")
     panel_title(ax_d, "(d)", "Two-Stage Complementarity Plane ($\\pm 1$ Fold SE)")
@@ -661,8 +697,8 @@ def build_fig4(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
     base_fh, base_ph = 108.0 / 610.0, 78.0 / 1932.0
     ax_a.axvline(base_ph, color=PAL["teal"], ls=":", lw=1.05, zorder=1)
     ax_a.axvline(base_fh, color=PAL["aia"], ls="--", lw=1.05, zorder=1)
-    ax_a.text(base_ph + 0.008, -0.44, "Partial Base (0.040)", fontsize=7.1, color=PAL["teal"])
-    ax_a.text(base_fh + 0.008, -0.44, "Full-Halo Base (0.177)", fontsize=7.1, color=PAL["aia"])
+    ax_a.text(base_ph + 0.006, -0.45, "Partial\nBase (0.040)", fontsize=6.9, color=PAL["teal"], va="bottom")
+    ax_a.text(base_fh + 0.008, -0.45, "Full-Halo\nBase (0.177)", fontsize=6.9, color=PAL["aia"], va="bottom")
     for idx, (lbl, exp_n, col) in enumerate(ordered):
         db = pd.read_csv(pred_dir / f"{exp_n}_5fold_cv.csv")
         if "is_full_halo" not in db.columns:
@@ -674,10 +710,11 @@ def build_fig4(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
         ax_a.scatter([pr_ph], [idx], marker="s", s=54 if lbl != "Joint AIA+C2" else 68, color="white", edgecolors=col, lw=1.65, zorder=5)
         ax_a.scatter([pr_fh], [idx], marker="o", s=64 if lbl != "Joint AIA+C2" else 82, color=col, edgecolors=PAL["ink"], lw=0.85, zorder=6)
         is_j = lbl == "Joint AIA+C2"
-        ax_a.text(pr_ph, idx + 0.19, f"{pr_ph:.3f}" + (f" ({pr_ph/base_ph:.1f}$\\times$)" if is_j else ""),
-                  va="bottom", ha="center", fontsize=7.75, fontweight="bold" if is_j else "normal",
+        x_ph_lbl = pr_ph - 0.025 if is_j else pr_ph
+        ax_a.text(x_ph_lbl, idx + 0.19, f"{pr_ph:.3f}" + (f" ({pr_ph/base_ph:.1f}$\\times$)" if is_j else ""),
+                  va="bottom", ha="center", fontsize=7.7, fontweight="bold" if is_j else "normal",
                   color=PAL["joint_dark"] if is_j else PAL["muted"],
-                  bbox={"boxstyle": "round,pad=0.08", "facecolor": "white", "edgecolor": "none", "alpha": 0.92}, zorder=7)
+                  bbox={"boxstyle": "round,pad=0.08", "facecolor": "white", "edgecolor": "none", "alpha": 0.94}, zorder=7)
         ax_a.text(pr_fh + 0.012, idx, f"{pr_fh:.3f}" + (f" ({pr_fh/base_fh:.1f}$\\times$)" if is_j else ""),
                   va="center", ha="left", fontsize=8.1, fontweight="bold" if is_j else "normal",
                   color=PAL["joint_dark"] if is_j else PAL["ink"])
@@ -712,8 +749,8 @@ def build_fig4(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
         ax_b.text(p_sc + 1.35, yi - 0.15, f"{p_sc:.2f}% ({cnt_sc}/86)", va="center", ha="left", fontsize=7.95,
                   fontweight="bold" if is_j else "normal", color=PAL["joint_dark"] if is_j else PAL["muted"])
     ax_b.annotate("EUV disk gating suppresses\nbackside halo false alarms:\n$\\mathbf{-98.2\\%}$ (5-Fold: $56 \\rightarrow 1$)\n$\\mathbf{-87.0\\%}$ (SC25: $23 \\rightarrow 3$)",
-                  xy=(1.2, 0.14), xytext=(15.5, 0.85), arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.2, "connectionstyle": "arc3,rad=0.15"},
-                  fontsize=8.0, color=PAL["joint_dark"], bbox={"boxstyle": "round,pad=0.35", "facecolor": "#FFF7ED", "edgecolor": PAL["joint"], "alpha": 0.95})
+                  xy=(0.44, 0.25), xytext=(14.8, 0.42), arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.15, "connectionstyle": "arc3,rad=0.10"},
+                  fontsize=7.95, color=PAL["joint_dark"], bbox={"boxstyle": "round,pad=0.35", "facecolor": "#FFF7ED", "edgecolor": PAL["joint"], "alpha": 0.95})
     ax_b.set_yticks(y_bk)
     ax_b.set_yticklabels([b[0] for b in bk_items], fontsize=9.0)
     ax_b.set_xlim(-0.8, 35.5)
@@ -745,7 +782,7 @@ def build_fig4(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
     ax_c.annotate(f"$\\mathbf{{-1.89\\,h}}$ vs. AIA\n($12.35 \\rightarrow 10.46\\,\\mathrm{{h}}$)", xy=(0.0, v_jnt[0]), xytext=(0.14, 5.2),
                   arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.05}, fontsize=7.75, color=PAL["joint_dark"],
                   bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": "#FDBA74", "alpha": 0.94})
-    ax_c.annotate(f"$\\mathbf{{-2.96\\,h}}$ vs. AIA\n($21.12 \\rightarrow 18.16\\,\\mathrm{{h}}$)", xy=(2.0, v_jnt[2]), xytext=(1.04, 19.8),
+    ax_c.annotate(f"$\\mathbf{{-2.96\\,h}}$ vs. AIA\n($21.12 \\rightarrow 18.16\\,\\mathrm{{h}}$)", xy=(2.0, v_jnt[2] - 0.35), xytext=(1.28, 9.6),
                   arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.05}, fontsize=7.75, color=PAL["joint_dark"],
                   bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": "#FDBA74", "alpha": 0.94})
     ax_c.set_xticks(xc)
@@ -780,8 +817,8 @@ def build_fig4(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
     ax_cnt.step(xb, seg_ns, where="mid", color="#94A3B8", lw=0.9, alpha=0.75, zorder=1)
     for xi, nv in zip(xb, seg_ns):
         ax_cnt.text(xi, 0.9, f"$n={nv}$", ha="center", va="bottom", fontsize=7.2, color="#475569")
-    ax_cnt.set_ylim(0, 62)
-    ax_cnt.set_yticks([0, 15, 30])
+    ax_cnt.set_ylim(0, 65)
+    ax_cnt.set_yticks([0, 10, 20, 30, 40])
     ax_cnt.set_ylabel("Event Count per 10-h Bin", color="#64748B", fontsize=8.8)
     ax_cnt.tick_params(axis="y", direction="in", colors="#64748B", labelsize=8.2)
     ax_d.set_zorder(ax_cnt.get_zorder() + 1)
@@ -791,7 +828,7 @@ def build_fig4(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
     ax_d.plot(xb, seg_curves["AIA-Only"], color=PAL["aia"], ls="--", marker="D", markersize=4.6, lw=1.55, zorder=4, label="AIA-Only")
     ax_d.plot(xb, seg_curves["C2-Only"], color=PAL["c2"], ls="-.", marker="^", markersize=4.8, lw=1.55, zorder=4, label="C2-Only")
     ax_d.plot(xb, seg_curves["Joint AIA+C2"], color=PAL["joint"], ls="-", marker="o", markersize=6.2, markeredgecolor=PAL["ink"], lw=2.35, zorder=6, label="Joint AIA+C2")
-    dy_seg = [-1.75, -1.65, -1.75, 1.35, -2.05, -1.75, -1.85]
+    dy_seg = [-1.75, -1.65, -1.75, 1.65, -2.05, -1.75, -1.85]
     for xi, mv in enumerate(seg_curves["Joint AIA+C2"]):
         dy = dy_seg[xi]
         ax_d.text(xi, mv + dy, f"{mv:.1f}", ha="center", va="bottom" if dy > 0 else "top",
