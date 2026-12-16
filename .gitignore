@@ -1,0 +1,30 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Large local scientific image tensors (rebuilt locally via src/build_dataset.py)
+data/events_npz/
+*.npz
+*.tar
+*.tar.gz
+*.fits
+*.fts
+
+# Generated runtime artifacts (checkpoints, logs, regenerated plots)
+output/
+*.pt
+*.pth
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

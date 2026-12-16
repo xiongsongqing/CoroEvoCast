@@ -1,0 +1,17 @@
+Split,Model,Fast_lt50h_N,Fast_lt50h_MAE,Mid_50_80h_N,Mid_50_80h_MAE,Slow_gt80h_N,Slow_gt80h_MAE,All_Primary_MAE,Backside_Halo_POFD,Dst50_Recall,Dst100_Recall,Section,Cutoff_Hours,Cutoff_Label,Max_Step_Idx,Ens_PR_AUC,Mean_PR_AUC,Std_PR_AUC,Ens_ROC_AUC,Mean_ROC_AUC,Std_ROC_AUC,Ens_Brier,Mean_Brier,Std_Brier,Ens_TSS,Mean_TSS,Std_TSS,Ens_F1,Ens_TT_Prim_MAE,Mean_TT_Prim_MAE,Std_TT_Prim_MAE,Ens_TT_Strict_MAE,Mean_TT_Strict_MAE,Std_TT_Strict_MAE
+SC25_Independent,Climatology,13.0,31.76,41.0,9.19,11.0,22.43,15.95,,,,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+SC25_Independent,C2-Only,13.0,19.66,41.0,9.42,11.0,18.23,12.96,0.2674,0.2586,0.3636,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+SC25_Independent,AIA-Only,13.0,16.46,41.0,8.75,11.0,16.1,11.53,0.0465,0.7414,0.7273,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+SC25_Independent,Time-Averaged,13.0,23.42,41.0,9.69,11.0,20.96,14.34,0.0,0.5517,0.5758,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+SC25_Independent,Joint AIA+C2,13.0,16.53,41.0,9.67,11.0,16.76,12.24,0.0349,0.6207,0.6667,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+Full_5Fold_CV,Climatology,27.0,26.44,89.0,7.47,35.0,27.89,15.59,,,,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+Full_5Fold_CV,C2-Only,27.0,13.64,89.0,9.19,35.0,20.61,12.63,0.2478,0.3148,0.3636,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+Full_5Fold_CV,AIA-Only,27.0,12.35,89.0,8.26,35.0,21.12,11.97,0.0,0.6481,0.6182,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+Full_5Fold_CV,Time-Averaged,27.0,18.51,89.0,8.02,35.0,24.22,13.65,0.0044,0.5926,0.6182,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+Full_5Fold_CV,Joint AIA+C2,27.0,10.46,89.0,8.77,35.0,18.16,11.25,0.0044,0.6204,0.6545,Subgroup_Speed_Regimes,,,,,,,,,,,,,,,,,,,,,,
+,Joint AIA+C2 (+0.5 h),,,,,,,,,,,Observation_Window_Test,0.5,+0.5 h,5.0,0.5002,0.4437,0.0284,0.8702,0.8481,0.0325,0.0621,0.0645,0.0012,0.5159,0.4315,0.046,0.4567,16.08,16.34,1.58,14.9,15.04,1.53
+,Joint AIA+C2 (+1.0 h),,,,,,,,,,,Observation_Window_Test,1.0,+1.0 h,7.0,0.4939,0.4461,0.0353,0.8674,0.8504,0.0264,0.0615,0.0644,0.002,0.4788,0.4421,0.0532,0.4179,14.39,14.54,1.05,12.87,13.03,1.09
+,Joint AIA+C2 (+1.5 h),,,,,,,,,,,Observation_Window_Test,1.5,+1.5 h,9.0,0.4957,0.4463,0.0429,0.8633,0.8461,0.0255,0.0615,0.0646,0.0018,0.4835,0.4365,0.0417,0.4145,13.33,13.47,0.84,11.69,11.88,0.77
+,Joint AIA+C2 (+2.0 h),,,,,,,,,,,Observation_Window_Test,2.0,+2.0 h,12.0,0.501,0.4527,0.0344,0.8686,0.8464,0.0252,0.0606,0.0641,0.0018,0.5102,0.4544,0.0581,0.4136,12.66,12.79,0.58,10.73,10.96,0.66
+,Joint AIA+C2 (+3.0 h),,,,,,,,,,,Observation_Window_Test,3.0,+3.0 h,17.0,0.5061,0.4591,0.0253,0.8744,0.8508,0.0234,0.0605,0.0635,0.0021,0.5114,0.4509,0.0804,0.4255,12.33,12.45,0.42,10.34,10.55,0.42
+,Joint AIA+C2 (+4.0 h),,,,,,,,,,,Observation_Window_Test,4.0,+4.0 h,22.0,0.5086,0.4637,0.0146,0.8748,0.8521,0.0239,0.0604,0.0632,0.0021,0.4892,0.4442,0.0797,0.4128,12.24,12.35,0.32,10.38,10.57,0.34
