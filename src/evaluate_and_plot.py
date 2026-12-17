@@ -681,17 +681,19 @@ def build_fig3(cat: pd.DataFrame, pred_dir: Path, tab_dir: Path, out_dir: Path) 
         ax_c.plot([ci_i_lo, ci_i_hi], [yi_pos, yi_pos], color=PAL["joint"], lw=2.2, zorder=4)
         ax_c.scatter([m_di], [yi_pos], marker="o", s=64, color=PAL["joint"], edgecolors=PAL["ink"], lw=0.85, zorder=6)
         p_str_i = f"p={p_iso:.3f}" if p_iso >= 0.001 else "p<0.001"
-        ax_c.text(ci_i_hi + 0.12, yi_pos, f"$+{m_di:.2f}\\,\\mathrm{{h}}$ ({p_str_i})", va="center", ha="left",
-                  fontsize=7.6, fontweight="bold", color=PAL["joint_dark"])
+        p_tag_i = "1-sided " + p_str_i if ctrl_k == "AIA-Only" else p_str_i
+        ax_c.text(ci_i_hi + 0.12, yi_pos, f"$+{m_di:.2f}\\,\\mathrm{{h}}$ ({p_tag_i})", va="center", ha="left",
+                  fontsize=7.3, fontweight="bold", color=PAL["joint_dark"])
 
         ax_c.plot([ci_p_lo, ci_p_hi], [yp_pos, yp_pos], color=col, lw=1.7, ls="--", zorder=4)
         ax_c.scatter([m_dp], [yp_pos], marker="s", s=50, color="white", edgecolors=col, lw=1.5, zorder=6)
         p_str_p = f"p={p_prim:.3f}" if p_prim >= 0.001 else "p<0.001"
-        ax_c.text(ci_p_hi + 0.12, yp_pos, f"$+{m_dp:.2f}\\,\\mathrm{{h}}$ ({p_str_p})", va="center", ha="left",
-                  fontsize=7.4, color=PAL["ink"])
+        p_tag_p = "1-sided " + p_str_p if ctrl_k == "AIA-Only" else p_str_p
+        ax_c.text(ci_p_hi + 0.12, yp_pos, f"$+{m_dp:.2f}\\,\\mathrm{{h}}$ ({p_tag_p})", va="center", ha="left",
+                  fontsize=7.1, color=PAL["ink"])
 
-    ax_c.text(5.28, 2.48, "Joint AIA+C2 reduces error $\\rightarrow$", fontsize=7.2, style="italic",
-              color=PAL["joint_dark"], ha="right", va="top")
+    ax_c.text(5.28, 2.50, "Joint AIA+C2 reduces error $\\rightarrow$\n(all $p$: 1-sided Wilcoxon; bars: 2-sided 95% CI)", fontsize=6.5, style="italic",
+              color=PAL["joint_dark"], ha="right", va="top", linespacing=1.22)
     ax_c.set_yticks(np.arange(len(comp_rows)))
     ax_c.set_yticklabels([c[0] for c in comp_rows], fontsize=8.4)
     ax_c.set_xticks([-1, 0, 1, 2, 3, 4, 5])

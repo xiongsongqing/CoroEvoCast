@@ -8,7 +8,7 @@ Companion code, curated wide-angle CME catalog (2010–2026), and archived evalu
 
 This repository provides a clean, minimal, self-contained implementation matching the exact experimental design, model architecture, physical attribution, and observation-window analyses reported in the paper:
 
-- **Dataset:** All **2,542 wide-angle CMEs** (angular width $\ge 120^\circ$; 186 Earth-arriving events, 151 primary ICME drivers, 115 isolated single-source drivers) from August 2010 to June 2026, grouped into **296 eruption clusters** ($\ge 4$-day separation) and chronologically partitioned into Solar Cycle 24 (1,439 events) and Solar Cycle 25 (1,103 events).
+- **Dataset:** All **2,542 wide-angle CMEs** (angular width $\ge 120^\circ$; 186 Earth-arriving events, 151 primary ICME drivers, 115 isolated single-source drivers) from August 2010 to June 2026, grouped into **296 eruption clusters** ($\ge 4$-day separation) and chronologically partitioned into an SC24-dominated training/validation epoch (2010 Aug–2021 Dec, including minimum and early SC25 rise after the official 2019 Dec onset; 1,439 events) and an SC25 active/maximum independent test epoch (2022 Jan–2026 Jun; 1,103 events).
 - **12-Minute Dual-Source Alignment:** SDO/AIA 193 Å (differential-rotation corrected) and SOHO/LASCO C2 (radial-detrended white-light BDI/RDI) aligned onto a uniform 23-step grid over $[t_0 - 24\text{ min},\, t_0 + 240\text{ min}]$.
 - **Two-Stage Forecasting Pipeline:**
   1. **Stage 1 (Earth-Arrival Identification):** Lightweight dual-source 2D CNN + 3-layer causal dilated 1D TCN + low-corona gated modulation (Eq. 2; 152,133 inference parameters) with validation-only prior-shift correction and temperature scaling.
