@@ -8,12 +8,12 @@ Companion code, curated wide-angle CME catalog (2010–2026), and archived evalu
 
 This repository provides a clean, minimal, self-contained implementation matching the exact experimental design, model architecture, physical attribution, and observation-window analyses reported in the paper:
 
-- **Dataset:** All **2,542 wide-angle CMEs** (angular width $\ge 120^\circ$; 186 Earth-arriving events, 151 primary ICME drivers, 115 isolated single-source drivers) from August 2010 to June 2026, grouped into **296 burst clusters** ($\ge 4$-day separation) and chronologically partitioned into Solar Cycle 24 (1,439 events) and Solar Cycle 25 (1,103 events).
+- **Dataset:** All **2,542 wide-angle CMEs** (angular width $\ge 120^\circ$; 186 Earth-arriving events, 151 primary ICME drivers, 115 isolated single-source drivers) from August 2010 to June 2026, grouped into **296 eruption clusters** ($\ge 4$-day separation) and chronologically partitioned into Solar Cycle 24 (1,439 events) and Solar Cycle 25 (1,103 events).
 - **12-Minute Dual-Source Alignment:** SDO/AIA 193 Å (differential-rotation corrected) and SOHO/LASCO C2 (radial-detrended white-light BDI/RDI) aligned onto a uniform 23-step grid over $[t_0 - 24\text{ min},\, t_0 + 240\text{ min}]$.
 - **Two-Stage Forecasting Pipeline:**
   1. **Stage 1 (Earth-Arrival Identification):** Lightweight dual-source 2D CNN + 3-layer causal dilated 1D TCN + low-corona gated modulation (Eq. 2; 152,133 inference parameters) with validation-only prior-shift correction and temperature scaling.
   2. **Stage 2 (Transit-Time Estimation):** Frozen image encoders with in-fold 1D DBM (Eq. 3) LOO ridge calibration and equal-weight non-positive convex regression in $\ln T$ space (Eq. 4).
-- **Controlled Verification & Attribution:** Four controlled configurations (`Joint AIA+C2`, `AIA-Only`, `C2-Only`, `Time-Averaged`), optional East–West horizontal flip control (Section 4.2), Integrated Gradients spatiotemporal attribution (Eq. 5; Figures 5a & 6), and frozen-weight 0.5–4.0 h observation-window convergence analysis (Table 3; Figures 5b–c).
+- **Controlled Verification & Attribution:** Four controlled configurations (`Joint AIA+C2`, `AIA-Only`, `C2-Only`, `Time-Averaged`), optional East–West horizontal flip control (Section 3.4), symmetric Stage-1 & Stage-2 dual-source Integrated Gradients spatiotemporal attribution (Eq. 5; Figures 5a–b & 6), and frozen-weight 0.5–4.0 h observation-window convergence analysis (Figures 5c–d).
 
 ---
 
@@ -27,7 +27,7 @@ CoroEvoCast/
 │   └── image_features.csv            # Automated zero-leakage solar image summary statistics & active-disk flags
 ├── results/
 │   ├── predictions/                  # Archived 5-fold CV & SC25 independent predictions for the 4 controlled models
-│   └── tables/                       # Table 2 ablations, Table 3 speed regimes/windows, 23-step temporal IG curve
+│   └── tables/                       # Table 2 ablations, subgroup/window summaries, 23-step temporal IG curve
 ├── src/
 │   ├── config.py                     # Paths, 23-step time grid, and hyperparameters (Appendix Table A1)
 │   ├── preprocess.py                 # LASCO C2 radial-detrended BDI/RDI, Snodgrass (1983) AIA derotation
@@ -61,13 +61,13 @@ Run the 7-point model and data integrity check:
 python -m src.check_setup
 ```
 
-Reproduce Tables 1–2, paired burst-cluster bootstrap and Wilcoxon significance tests ($p \le 0.036$), and Figures 2–4 directly from `data/catalog.csv` and `results/predictions/`:
+Reproduce Tables 1–2, paired eruption-cluster bootstrap and Wilcoxon significance tests (paired one-sided $p \le 0.036$), and Figures 2–4 directly from `data/catalog.csv` and `results/predictions/`:
 
 ```bash
 python -m src.evaluate_and_plot
 ```
 
-Reproduce Table 3 observation-window statistics, temporal IG attribution summary (87.7% AIA / 12.3% C2; C2 peak at $t_0 + 48\text{ min}$), and Figure 5 directly from `results/tables/`:
+Reproduce observation-window convergence statistics, two-stage dual-source temporal IG attribution summary (Stage 1: 87.7% AIA / 12.3% C2; Stage 2: 51.9% C2 [peak at $t_0 + 48\text{ min}$] / 48.1% AIA), and Figure 5 directly from `results/tables/`:
 
 ```bash
 python -m src.attribution_and_windows
@@ -91,10 +91,10 @@ Once local calibrated frames are prepared according to `data/alignment_23step.cs
 # 1. Build 23-step 128x128 float16 dual-source tensors -> data/events_npz/
 python -m src.build_dataset --raw-root /path/to/raw_solar_frames --workers 4
 
-# 2. Train & evaluate the 4 controlled configurations (5-fold burst-cluster CV & SC24 -> SC25)
+# 2. Train & evaluate the 4 controlled configurations (5-fold eruption-cluster CV & SC24 -> SC25)
 python -m src.run_experiments --preload-ram
 
-# (Optional) Include the Parker-spiral East-West horizontal flip control (Section 4.2)
+# (Optional) Include the Parker-spiral East-West horizontal flip control (Section 3.4)
 python -m src.run_experiments --include-ew-flip --preload-ram
 
 # 3. Verify freshly trained predictions & regenerate Figures 2-4
@@ -115,8 +115,8 @@ python -m src.attribution_and_windows --recompute --prefer-output
 | `Time-Averaged` | 0.308 | 0.0578 (0.148) | 0.44% | 12.67 | 13.65 | 0.351 | 13.05 |
 | **`Joint AIA+C2`** | **0.426** | **0.0551 (0.188)** | **0.44%** | **10.41** | **11.25** | **0.509** | **10.37** |
 
-- On full 5-fold burst-cluster CV ($N = 2,542$), `Joint AIA+C2` significantly outperforms all three controls in both Stage-1 arrival ranking and Stage-2 transit-time accuracy ($p \le 0.036$).
-- Removing the systematic SC24 → SC25 mean transit-time offset reduces SC25 isolated-event MAE to **9.47 h** ($r = 0.665$).
+- On full 5-fold eruption-cluster CV ($N = 2,542$), `Joint AIA+C2` outperforms all three controls in both Stage-1 arrival ranking and Stage-2 transit-time accuracy (paired one-sided $p \le 0.036$; two-sided Wilcoxon $p \le 0.014$ vs. `C2-Only` and `Time-Averaged`, $p = 0.071\text{–}0.072$ vs. `AIA-Only`).
+- In SC24 → SC25 cross-cycle forward testing, subtracting the systematic inter-cycle mean transit-time offset yields a post-hoc zero-mean diagnostic isolated-event MAE of **9.47 h** ($r = 0.665$).
 
 ---
 
