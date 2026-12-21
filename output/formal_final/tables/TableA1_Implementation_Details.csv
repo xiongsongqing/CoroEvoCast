@@ -1,0 +1,10 @@
+Component / Protocol,Locked Specification
+Dual-Source Temporal Grid,"23 steps, 12-min cadence, [-24, +240] min around LASCO C2 first appearance t0"
+Input Channels (128x128),"3 channels per source: normalized intensity, base-diff/base-ratio, running-diff"
+Spatial-Temporal Encoders,"4-layer 2D CNN (16-24-36-40) + 3-layer causal 1D TCN -> 64-D latents (C2: 70,738, AIA: 70,738 params)"
+Time-Averaged Fair Baseline,"Identical 3-channel inputs, spatial CNN, fusion & training budget; replaces TCN with MaskedMeanTemporalPool"
+Stage-1 Dual-Source Fusion,Low-corona gated modulation z_C2 * sigmoid(W_a z_AIA) + missing-AIA C2 fallback (8D summary=True)
+Locked Stage-2 Transit Mode,E_Lean_DBM_Ridge (selected strictly on 2010-2021 historical 5-fold CV)
+Total Joint Model Parameters,"157,566 parameters"
+Training & Calibration Protocol,"1:3 balanced mini-batches (8 pos + 24 neg), AdamW (lr=8.0e-04, wd=2.0e-04), Val temperature + prior correction"
+Physics-Preserving Augmentation,Synchronized North-South flip only (East-West flip forbidden to preserve Parker-spiral asymmetry)

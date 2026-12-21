@@ -1,18 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-Dual-source early coronal evolution model (model.py).
+双源早期日冕演化预报模型 (src/model.py) —— 公平对照、模块化可开关与 IG 归因完备版。
 
-Architecture matching Section 3 and Appendix Table A1:
-  1. FrameEncoder2D: 4-layer lightweight 2D CNN (16 -> 24 -> 36 -> 40) with solar coordinates
-     (x, y, r_fov), GroupNorm, GELU, and 2x2 quadrant pooling -> 40-d frame embeddings;
-  2. CausalTemporalNet: mean-anchored 3-layer left-padded causal dilated 1D TCN (k=3, d=1,2,4)
-     with early/mid/late evolution diffs, linear trend slope, and masked temporal attention
-     residual -> 64-d z_C2 and z_AIA (replaced by MaskedMeanTemporalPool for Time-Averaged);
-  3. GatedLateFusion: low-corona gated modulation z_fused = LN(z_C2 * sigma(W_a z_AIA)) (Eq. 2);
-     for the 8 events with 0 valid AIA frames, Stage-1 falls back to c2_missing_aia_head;
-  4. OnlineTransitHead: frozen-encoder Stage-2 drag-based calibration (Eq. 3) and monotonic
-     log-time (ln T) regression (Eq. 4).
-Total inference parameters for Joint AIA+C2: 152,133.
+相对旧版的核心修复：
+  1. 彻底删除破坏 Time-Averaged 输入的 _to_unordered_bag_frames()：
+     Time-Averaged 与有序组接收完全相同的 3 通道图像序列 [logI, 有符号 BDI/BaseRatio, RDI/RunningDiff]，
+     仅将因果 TCN 替换为严格排列不变的跨有效帧算术平均池化 MaskedMeanTemporalPool；
+  2. 补齐与 forward()["logits"] 在正常输入、局部缺帧、AIA 完全缺失三场景下数值严格一致 (<1e-6)
+     的 classify_from_latents(z_c2, z_aia, c2_mask, aia_mask, c2_seq=None)；
+  3. 仅移除推理态 (not self.training) 缺 AIA 备用分类分支中的 3 处 .detach()，
+     完整保留训练态必要梯度隔离，确保 AIA 完全缺失时分类输出数值零改变且 C2 输入梯度正常反传；
+  4. 支持第一阶段辅助预训练模式切换 ('none' / 'unordered_disk_amp' 排列不变对等辅助 / 'legacy_order')
+     与第二阶段 A-F 多方案特征提取（兼容既有服务器 v11 权重的无缝加载验证，以及 Simple-Ridge / Lean-DBM 等精简模式）。
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.config import STAGE_SLICES_23
+STAGE_SLICES_23: tuple[slice, slice, slice] = (slice(0, 7), slice(7, 15), slice(15, 23))
 
 
 def _make_group_norm(num_channels: int) -> nn.GroupNorm:
@@ -31,7 +30,7 @@ def _make_group_norm(num_channels: int) -> nn.GroupNorm:
 
 
 class FrameEncoder2D(nn.Module):
-    """Lightweight per-frame spatial encoder with normalized solar/FOV coordinates (x, y, r)."""
+    """轻量单帧空间卷积编码器（附带归一化日面/视场坐标 x, y, r）。"""
 
     def __init__(self, in_channels: int = 3, embed_dim: int = 40) -> None:
         super().__init__()
@@ -96,7 +95,7 @@ class FrameEncoder2D(nn.Module):
 
 
 class _CausalConv1DBlock(nn.Module):
-    """Strictly left-padded causal 1D dilated convolution block (zero future leakage)."""
+    """严格左侧填充的一维因果膨胀卷积块。"""
 
     def __init__(self, channels: int, kernel_size: int = 3, dilation: int = 1, dropout: float = 0.25) -> None:
         super().__init__()
@@ -114,11 +113,7 @@ class _CausalConv1DBlock(nn.Module):
 
 
 class CausalTemporalNet(nn.Module):
-    """
-    Mean-anchored 3-layer causal dilated 1D TCN (d = 1, 2, 4):
-      Combines a masked frame-mean anchor with causal evolution residuals
-      [h_late - h_early, h_mid - h_early, linear_trend_slope, masked_attn - h_mean].
-    """
+    """均值锚定三层一维因果膨胀时序网络 (d = 1, 2, 4)。"""
 
     def __init__(
         self,
@@ -178,7 +173,6 @@ class CausalTemporalNet(nn.Module):
 
     @staticmethod
     def _masked_trend_slope(h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
-        """Parameter-free masked linear time-trend slope pooling."""
         _, t, _ = h.shape
         tau = torch.linspace(0.0, 1.0, steps=t, device=h.device, dtype=h.dtype).view(1, t, 1)
         w = m.unsqueeze(-1)
@@ -198,12 +192,7 @@ class CausalTemporalNet(nn.Module):
         weights = weights / weights.sum(dim=1, keepdim=True).clamp(min=1e-6)
         return (h * weights.unsqueeze(-1)).sum(dim=1)
 
-    def forward(
-        self,
-        emb: torch.Tensor,
-        mask: torch.Tensor,
-        return_step_features: bool = False,
-    ):
+    def forward(self, emb: torch.Tensor, mask: torch.Tensor, return_step_features: bool = False):
         m_bin = (mask > 0.5).to(emb.dtype)
         z_base = self.mean_anchor(self._masked_mean(emb, m_bin))
 
@@ -230,7 +219,7 @@ class CausalTemporalNet(nn.Module):
 
 
 class MaskedMeanTemporalPool(nn.Module):
-    """Permutation-invariant unordered frame-mean pooling for the Time-Averaged control."""
+    """严格排列不变的跨有效帧算术平均汇总（供公平版 Time-Averaged 对照使用）。"""
 
     def __init__(self, embed_dim: int = 40, tcn_dim: int = 48, out_dim: int = 64, dropout: float = 0.25) -> None:
         super().__init__()
@@ -245,12 +234,7 @@ class MaskedMeanTemporalPool(nn.Module):
             nn.Dropout(dropout),
         )
 
-    def forward(
-        self,
-        emb: torch.Tensor,
-        mask: torch.Tensor,
-        return_step_features: bool = False,
-    ):
+    def forward(self, emb: torch.Tensor, mask: torch.Tensor, return_step_features: bool = False):
         m_bin = (mask > 0.5).to(emb.dtype).unsqueeze(-1)
         mean_emb = (emb * m_bin).sum(dim=1) / m_bin.sum(dim=1).clamp(min=1.0)
         z = self.proj(mean_emb)
@@ -260,19 +244,14 @@ class MaskedMeanTemporalPool(nn.Module):
 
 
 class GatedLateFusion(nn.Module):
-    """Low-corona gated modulation of outer-corona features (Eq. 2): z_fused = LN(z_C2 * sigma(W_a z_AIA))."""
+    """低日冕门控调制融合 (Eq. 2): z_fused = LN(z_C2 * sigma(W_a z_AIA))。"""
 
     def __init__(self, z_dim: int = 64) -> None:
         super().__init__()
         self.aia_gate_proj = nn.Linear(z_dim, z_dim)
         self.post_norm = nn.LayerNorm(z_dim)
 
-    def forward(
-        self,
-        z_c2: torch.Tensor,
-        z_aia: torch.Tensor,
-        r_aia: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, z_c2: torch.Tensor, z_aia: torch.Tensor, r_aia: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         has_aia = (r_aia.unsqueeze(-1) > 1e-6).to(z_c2.dtype)
         g_vec = torch.sigmoid(self.aia_gate_proj(z_aia)) * has_aia
         fused = self.post_norm(z_c2 * g_vec)
@@ -280,10 +259,12 @@ class GatedLateFusion(nn.Module):
 
 
 class SolarImageSummaryExtractor(nn.Module):
-    """Stateless helper extracting mask-safe summary statistics directly from image sequences."""
+    """从双源图像张量直接提取无泄漏摘要统计量（支持 unordered=True 屏蔽顺序敏感项）。"""
 
     @staticmethod
-    def _masked_stage_diff(val_bt: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def _masked_stage_diff(val_bt: torch.Tensor, mask: torch.Tensor, unordered: bool = False) -> torch.Tensor:
+        if unordered:
+            return torch.zeros(val_bt.size(0), device=val_bt.device, dtype=val_bt.dtype)
         t = val_bt.size(1)
         k = max(1, t // 3)
         m_e, m_l = mask[:, :k], mask[:, -k:]
@@ -292,10 +273,18 @@ class SolarImageSummaryExtractor(nn.Module):
         has_both = ((m_e.sum(dim=1) > 0.5) & (m_l.sum(dim=1) > 0.5)).to(val_bt.dtype)
         return (late - early) * has_both
 
-    def extract_c2_feats(self, c2_seq: torch.Tensor, c2_mask: torch.Tensor, fast_pool: bool = False) -> torch.Tensor:
+    def extract_c2_feats(
+        self,
+        c2_seq: torch.Tensor,
+        c2_mask: torch.Tensor,
+        fast_pool: bool = False,
+        unordered: bool = False,
+    ) -> torch.Tensor:
         b, t, c, h, w = c2_seq.shape
         if fast_pool and h >= 64:
-            seq_f = F.avg_pool2d(c2_seq.reshape(b * t, c, h, w).float(), kernel_size=4, stride=4).reshape(b, t, c, h // 4, w // 4)
+            seq_f = F.avg_pool2d(c2_seq.reshape(b * t, c, h, w).float(), kernel_size=4, stride=4).reshape(
+                b, t, c, h // 4, w // 4
+            )
             h, w = h // 4, w // 4
         else:
             seq_f = c2_seq.float()
@@ -309,7 +298,7 @@ class SolarImageSummaryExtractor(nn.Module):
         frame_pos_mean = pos_sig.mean(dim=(-2, -1))
         mean_pos = (frame_pos_mean * m).sum(dim=1) / denom_t
         max_peak = torch.tanh(((pos_sig.amax(dim=(-2, -1)) * m).amax(dim=1)) / 4.0)
-        late_minus_early = torch.tanh(self._masked_stage_diff(frame_pos_mean, m) / 1.5)
+        late_minus_early = torch.tanh(self._masked_stage_diff(frame_pos_mean, m, unordered=unordered) / 1.5)
 
         half_w, hh = max(1, w // 2), max(1, h // 2)
         west_m = (pos_sig[:, :, :, half_w:].mean(dim=(-2, -1)) * m).sum(dim=1) / denom_t
@@ -325,7 +314,7 @@ class SolarImageSummaryExtractor(nn.Module):
 
         q_h1, q_h2, q_w1, q_w2 = h // 4, (3 * h) // 4, w // 4, (3 * w) // 4
         inner_e = pos_sig[:, :, q_h1:q_h2, q_w1:q_w2].mean(dim=(-2, -1))
-        radial_grad = torch.tanh(self._masked_stage_diff(frame_pos_mean - inner_e * 0.5, m) / 1.0)
+        radial_grad = torch.tanh(self._masked_stage_diff(frame_pos_mean - inner_e * 0.5, m, unordered=unordered) / 1.0)
         rd_act = torch.tanh(((seq_f[:, :, 2].abs().mean(dim=(-2, -1)) * m).sum(dim=1) / denom_t) / 1.5)
 
         feats = torch.stack(
@@ -334,7 +323,12 @@ class SolarImageSummaryExtractor(nn.Module):
         )
         return feats * has_c2.unsqueeze(-1)
 
-    def extract_aia_feats(self, aia_seq: torch.Tensor, aia_mask: torch.Tensor) -> torch.Tensor:
+    def extract_aia_feats(
+        self,
+        aia_seq: torch.Tensor,
+        aia_mask: torch.Tensor,
+        unordered: bool = False,
+    ) -> torch.Tensor:
         aia_seq = aia_seq.float()
         _, _, _, h, w = aia_seq.shape
         m = (aia_mask > 0.5).to(aia_seq.dtype)
@@ -357,7 +351,7 @@ class SolarImageSummaryExtractor(nn.Module):
 
         dim_area_max = (((bdi < -0.6).to(aia_seq.dtype).mean(dim=(-2, -1))) * m).amax(dim=1)
         flare_peak = torch.tanh(((F.relu(bdi[:, :, h1:h2, w1:w2]).amax(dim=(-2, -1)) * m).amax(dim=1)) / 5.0)
-        dim_late_minus_early = torch.tanh(self._masked_stage_diff(full_dim_bt, m) / 0.5)
+        dim_late_minus_early = torch.tanh(self._masked_stage_diff(full_dim_bt, m, unordered=unordered) / 0.5)
         rd_act = torch.tanh(((aia_seq[:, :, 2].abs().mean(dim=(-2, -1)) * m).sum(dim=1) / denom_t) / 1.5)
 
         feats = torch.stack(
@@ -369,11 +363,11 @@ class SolarImageSummaryExtractor(nn.Module):
 
 class OnlineTransitHead(nn.Module):
     """
-    Stage-2 drag-constrained transit-time estimator (Section 3.3, Eqs. 3-4, Appendix Table A1):
-      - Projects frozen (z_C2 + 8 white-light summaries = 72-d) and (z_AIA + 13 EUV summaries = 77-d)
-        onto the 1D DBM log-time scale u = -ln T_DBM(V0) via in-fold closed-form LOO ridge regression;
-      - Combines (u_hat_C2, u_hat_AIA) with 5 image-derived geometric/dimming summaries into a 7-d vector q_tilde;
-      - Predicts transit time T_hat = exp(b + w^T q_tilde) with non-positive monotonic weights w <= 0.
+    第二阶段传播时间预测头：
+      - 完全向后兼容 v11 7/6/4 维 DBM 单调对数时间回归头 (mode='F_legacy_dbm_monotonic' / 'E_lean_dbm_ridge')；
+      - 同时支持直接挂载纯冻结编码特征 Simple-Ridge (mode='C_simple_ridge')：
+        当 use_direct_latent_ridge == 1 时，直接由 [z_C2, z_AIA] (或单源 z) 线性映射预测 ln T，
+        零手工运动学拼接，且梯度天然 100% 直通双源编码器。
     """
 
     def __init__(self, modality: str = "dual", z_dim: int = 64, no_temporal: bool = False) -> None:
@@ -384,12 +378,11 @@ class OnlineTransitHead(nn.Module):
         self._summary_helper = SolarImageSummaryExtractor()
         self._cached_geom: dict[tuple[int, int, torch.device], dict[str, torch.Tensor]] = {}
 
-        # Training-fold normalization and LOO ridge projection buffers
         self.register_buffer("speed_log_mean", torch.tensor(6.25))
         self.register_buffer("speed_log_std", torch.tensor(0.55))
 
-        c2_proj_dim = self.z_dim + 8    # 72-d
-        aia_proj_dim = self.z_dim + 13  # 77-d
+        c2_proj_dim = self.z_dim + 8
+        aia_proj_dim = self.z_dim + 13
         self.register_buffer("c2_invdbm_w", torch.zeros(c2_proj_dim, dtype=torch.float32))
         self.register_buffer("c2_invdbm_b", torch.tensor(-math.log(67.5), dtype=torch.float32))
         self.register_buffer("has_c2_proj", torch.tensor(0, dtype=torch.uint8))
@@ -405,6 +398,12 @@ class OnlineTransitHead(nn.Module):
         self.reg_linear = nn.Linear(self.in_dim, 1)
         nn.init.zeros_(self.reg_linear.weight)
         nn.init.zeros_(self.reg_linear.bias)
+
+        # 可选直接冻结编码向量 Simple-Ridge 缓冲区（默认 0 以保持与 v11 state_dict 严格兼容）
+        lat_dim = self.z_dim * 2 if modality == "dual" else self.z_dim
+        self.register_buffer("use_direct_latent_ridge", torch.tensor(0, dtype=torch.uint8))
+        self.register_buffer("direct_latent_w", torch.zeros(lat_dim, dtype=torch.float32))
+        self.register_buffer("direct_latent_b", torch.tensor(math.log(67.5), dtype=torch.float32))
 
     def _get_geom_cache(self, h: int, w: int, device: torch.device) -> dict[str, torch.Tensor]:
         key = (h, w, device)
@@ -441,7 +440,6 @@ class OnlineTransitHead(nn.Module):
 
     @staticmethod
     def solve_dbm_hours(v0_kms: torch.Tensor, gamma_1e7: float = 0.20, w_sw: float = 400.0) -> torch.Tensor:
-        """Vectorized 1D Drag-Based Model (Eq. 3; Vrsnak et al. 2013) transit time from 5 R_sun to 1 AU."""
         dist_km = 1.461e8
         g = gamma_1e7 * 1e-7
         dv = v0_kms - w_sw
@@ -496,7 +494,7 @@ class OnlineTransitHead(nn.Module):
         rdi_out_abs = torch.quantile(rdi_signed[:, :, geom["out_m"]].abs(), 0.90, dim=-1) * m
 
         tau_hr = torch.linspace(-0.4, 4.0, steps=t, device=seq_f.device, dtype=seq_f.dtype).unsqueeze(0)
-        rdi_p95_mean = ((torch.quantile(rdi_signed[:, :, ann], 0.95, dim=-1) * m).sum(dim=1) / denom) * (0.0 if unordered else 1.0)
+        rdi_p95_mean = (torch.quantile(rdi_signed[:, :, ann], 0.95, dim=-1) * m).sum(dim=1) / denom
         bdi_p95_mean = (torch.quantile(bdi_raw[:, :, ann], 0.95, dim=-1) * m).sum(dim=1) / denom
 
         if unordered:
@@ -514,7 +512,7 @@ class OnlineTransitHead(nn.Module):
             j_rdi_rate = ((rdi_out_abs / dt_prev) * valid_rate_m).sum(dim=1) / valid_rate_m.sum(dim=1).clamp(min=1.0)
 
         sec_energies, sec_bt_list, sec_r_fronts = [], [], []
-        t_rise = min(t, 10)
+        t_rise = t if unordered else min(t, 10)
         for sm, sr in zip(geom["sector_masks"], geom["sector_r"]):
             vals = sig[:, :, sm]
             sec_bt = vals.mean(dim=-1) * m
@@ -560,15 +558,29 @@ class OnlineTransitHead(nn.Module):
         j_t_peak_norm = (j_t_peak / 4.0).clamp(0.0, 1.0)
 
         v_img_kms = (
-            200.0 + 330.0 * F.relu(rdi_p95_mean) + 120.0 * slope_early_dom
-            + 260.0 * (1.0 - j_t_outer_norm) + 180.0 * active_sec_frac + 75.0 * torch.tanh(j_rdi_rate / 2.5)
+            200.0
+            + 330.0 * F.relu(rdi_p95_mean)
+            + 120.0 * slope_early_dom
+            + 260.0 * (1.0 - j_t_outer_norm)
+            + 180.0 * active_sec_frac
+            + 75.0 * torch.tanh(j_rdi_rate / 2.5)
         ).clamp(220.0, 2600.0)
 
-        feats = torch.stack([
-            torch.tanh(rdi_p95_mean / 2.0), j_t_outer_norm, j_t_peak_norm, torch.tanh(j_rdi_rate / 3.0),
-            active_sec_frac, torch.tanh(bdi_p95_mean / 2.5), torch.tanh(slope_early_dom / 3.5),
-            torch.tanh(slope_early_halo / 3.5), out_early, early_out_in_ratio,
-        ], dim=-1)
+        feats = torch.stack(
+            [
+                torch.tanh(rdi_p95_mean / 2.0),
+                j_t_outer_norm,
+                j_t_peak_norm,
+                torch.tanh(j_rdi_rate / 3.0),
+                active_sec_frac,
+                torch.tanh(bdi_p95_mean / 2.5),
+                torch.tanh(slope_early_dom / 3.5),
+                torch.tanh(slope_early_halo / 3.5),
+                out_early,
+                early_out_in_ratio,
+            ],
+            dim=-1,
+        )
         return feats * has_c2.unsqueeze(-1), v_img_kms * has_c2 + 450.0 * (1.0 - has_c2)
 
     def _extract_aia_source_geom(
@@ -589,10 +601,7 @@ class OnlineTransitHead(nn.Module):
         on_d = geom["on_disk"].view(1, 1, h, w)
         on_d_bool = geom["on_disk"] > 0.5
 
-        if unordered:
-            act_map = (F.relu(-bdi - 0.30) + 0.6 * F.relu(bdi - 0.75)) * on_d
-        else:
-            act_map = (rdi_abs + 0.45 * F.relu(-bdi - 0.35) + 0.35 * F.relu(bdi - 0.80)) * on_d
+        act_map = (rdi_abs + 0.45 * F.relu(-bdi - 0.35) + 0.35 * F.relu(bdi - 0.80)) * on_d
         spatial_w = (act_map * m.view(b, t, 1, 1)).sum(dim=1) / denom.view(b, 1, 1)
         p98_sp = torch.quantile(spatial_w[:, on_d_bool], 0.98, dim=-1).view(b, 1, 1)
         hot_w = F.relu(spatial_w - p98_sp) * geom["on_disk"].unsqueeze(0)
@@ -608,12 +617,13 @@ class OnlineTransitHead(nn.Module):
 
         rdi_disk = rdi_abs[:, :, on_d_bool]
         bdi_disk = bdi[:, :, on_d_bool]
-        rd_abs_p95 = ((torch.quantile(rdi_disk, 0.95, dim=-1) * m).sum(dim=1) / denom) * has_aia * (0.0 if unordered else 1.0)
+        rd_abs_p95 = ((torch.quantile(rdi_disk, 0.95, dim=-1) * m).sum(dim=1) / denom) * has_aia
         dim_p05 = ((torch.quantile(bdi_disk, 0.05, dim=-1) * m).sum(dim=1) / denom) * has_aia
         dim_area_mean = (((bdi_disk < -0.60).to(seq_f.dtype).mean(dim=-1) * m).sum(dim=1) / denom) * has_aia
 
         if unordered:
-            early_wave_p98 = torch.zeros_like(rd_abs_p95)
+            rd_p98_bt = torch.quantile(rdi_disk, 0.98, dim=-1)
+            early_wave_p98 = ((rd_p98_bt * m).sum(dim=1) / denom) * has_aia
         else:
             tau_hr = torch.linspace(-0.4, 4.0, steps=t, device=seq_f.device, dtype=seq_f.dtype).unsqueeze(0)
             m_early = m * ((tau_hr >= -0.25) & (tau_hr <= 1.55)).to(seq_f.dtype)
@@ -631,12 +641,6 @@ class OnlineTransitHead(nn.Module):
             "dim_area": torch.tanh(dim_area_mean / 0.05),
         }
 
-    @staticmethod
-    def _collapse_unordered_bag(seq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        m = (mask > 0.5).to(seq.dtype).view(seq.size(0), seq.size(1), 1, 1, 1)
-        mean_img = (seq * m).sum(dim=1, keepdim=True) / m.sum(dim=1, keepdim=True).clamp(min=1.0)
-        return mean_img.expand_as(seq) * m
-
     def _extract_c2_mass_proxy(self, c2_seq: torch.Tensor, c2_mask: torch.Tensor) -> torch.Tensor:
         seq_f = c2_seq.float()
         _, _, _, h, w = seq_f.shape
@@ -648,7 +652,9 @@ class OnlineTransitHead(nn.Module):
         ann = geom["in_m"] | geom["mid_m"] | geom["out_m"]
         m_ann = (bdi_pos[:, :, ann].mean(dim=-1) * m).sum(dim=1) / denom
         m_out = (bdi_pos[:, :, geom["out_m"]].mean(dim=-1) * m).sum(dim=1) / denom
-        return torch.stack([torch.log1p(m_ann.clamp(min=0.0) * 10.0), torch.log1p(m_out.clamp(min=0.0) * 10.0)], dim=-1) * has_c2.unsqueeze(-1)
+        return torch.stack(
+            [torch.log1p(m_ann.clamp(min=0.0) * 10.0), torch.log1p(m_out.clamp(min=0.0) * 10.0)], dim=-1
+        ) * has_c2.unsqueeze(-1)
 
     def extract_raw_kin_inputs(
         self,
@@ -658,15 +664,12 @@ class OnlineTransitHead(nn.Module):
         aia_mask: torch.Tensor,
         z_c2: torch.Tensor | None,
         z_aia: torch.Tensor | None,
+        detach_latents: bool = True,
     ) -> dict[str, torch.Tensor | dict[str, torch.Tensor] | None]:
-        if self.no_temporal:
-            c2_seq = self._collapse_unordered_bag(c2_seq, c2_mask)
-            aia_seq = self._collapse_unordered_bag(aia_seq, aia_mask)
-
         has_c2 = (c2_mask.sum(dim=1) > 0.5).float()
         has_aia = (aia_mask.sum(dim=1) > 0.5).float()
 
-        f_c2_kin = v_img_kms = x_c2 = None
+        f_c2_kin = v_img_kms = x_c2 = c2_ms = None
         if self.modality in ("dual", "c2_only"):
             f_c2_kin, v_img_kms = self._extract_c2_outer_kinematics(c2_seq, c2_mask, unordered=self.no_temporal)
             c2_ms = self._extract_c2_mass_proxy(c2_seq, c2_mask)
@@ -675,23 +678,33 @@ class OnlineTransitHead(nn.Module):
                     [f_c2_kin[:, 1], f_c2_kin[:, 2], f_c2_kin[:, 4], f_c2_kin[:, 5], f_c2_kin[:, 6], f_c2_kin[:, 9]],
                     dim=-1,
                 ).float()
-                x_c2 = torch.cat([z_c2.detach().float(), f_c2_inv, c2_ms.float()], dim=-1)  # 72-d
+                zc_in = z_c2.detach().float() if detach_latents else z_c2.float()
+                x_c2 = torch.cat([zc_in, f_c2_inv, c2_ms.float()], dim=-1)  # 72-d
 
         f_aia_base = aia_g = x_aia = None
         if self.modality in ("dual", "aia_only"):
-            f_aia_base = self._summary_helper.extract_aia_feats(aia_seq, aia_mask)
+            f_aia_base = self._summary_helper.extract_aia_feats(aia_seq, aia_mask, unordered=self.no_temporal)
             aia_g = self._extract_aia_source_geom(aia_seq, aia_mask, unordered=self.no_temporal)
             if z_aia is not None:
                 ag_6d = torch.stack(
-                    [aia_g["x_src"], aia_g["cos_theta"], aia_g["early_wave"], aia_g["rd_abs_p95"], aia_g["dim_p05"], aia_g["dim_area"]],
+                    [
+                        aia_g["x_src"],
+                        aia_g["cos_theta"],
+                        aia_g["early_wave"],
+                        aia_g["rd_abs_p95"],
+                        aia_g["dim_p05"],
+                        aia_g["dim_area"],
+                    ],
                     dim=-1,
                 ).float()
-                x_aia = torch.cat([z_aia.detach().float(), ag_6d, f_aia_base[:, 1:].float()], dim=-1)  # 77-d
+                za_in = z_aia.detach().float() if detach_latents else z_aia.float()
+                x_aia = torch.cat([za_in, ag_6d, f_aia_base[:, 1:].float()], dim=-1)  # 77-d
 
         return {
             "has_c2": has_c2,
             "has_aia": has_aia,
             "f_c2_kin": f_c2_kin,
+            "c2_ms": c2_ms,
             "v_img_kms": v_img_kms,
             "f_aia_base": f_aia_base,
             "aia_g": aia_g,
@@ -708,8 +721,16 @@ class OnlineTransitHead(nn.Module):
         z_c2: torch.Tensor | None,
         z_aia: torch.Tensor | None,
         override_proj: dict[str, torch.Tensor] | None = None,
+        detach_latents: bool = True,
+        precomputed_pack: dict | None = None,
     ) -> torch.Tensor:
-        pack = self.extract_raw_kin_inputs(c2_seq, c2_mask, aia_seq, aia_mask, z_c2, z_aia)
+        pack = (
+            precomputed_pack
+            if precomputed_pack is not None
+            else self.extract_raw_kin_inputs(
+                c2_seq, c2_mask, aia_seq, aia_mask, z_c2, z_aia, detach_latents=detach_latents
+            )
+        )
         has_aia = pack["has_aia"]
         assert isinstance(has_aia, torch.Tensor)
 
@@ -741,7 +762,6 @@ class OnlineTransitHead(nn.Module):
         if self.modality == "c2_only":
             return torch.stack([u_c2, 1.0 - f_c2_kin[:, 1], 1.0 - f_c2_kin[:, 2], f_c2_kin[:, 6]], dim=-1)
 
-        # Dual-source 7-d vector q_tilde (Section 3.3 & Appendix Table A1)
         f_aia_base, aia_g, x_aia = pack["f_aia_base"], pack["aia_g"], pack["x_aia"]
         assert isinstance(f_aia_base, torch.Tensor) and isinstance(aia_g, dict)
         if override_proj is not None and "invdbm_aia" in override_proj:
@@ -751,20 +771,68 @@ class OnlineTransitHead(nn.Module):
         else:
             u_aia_raw = aia_g["early_wave"]
 
-        # For the 8 catalog events with 0 valid AIA frames, fall back cleanly to u_c2
         u_aia = torch.where(has_aia > 0.5, u_aia_raw, u_c2)
         return torch.stack(
             [
-                u_c2,                                       # [0] outer-corona DBM scale u_hat_C2
-                u_aia,                                      # [1] low-corona DBM scale u_hat_AIA
-                1.0 - f_c2_kin[:, 1],                       # [2] C2 outer-ring transit rate
-                aia_g["early_wave"] * has_aia,              # [3] AIA early 0-1.5 h EUV wave p98
-                torch.tanh(f_aia_base[:, 1] / 0.8) * has_aia,  # [4] AIA full-disk mean dimming depth
-                f_aia_base[:, 7] * has_aia,                 # [5] AIA running-difference amplitude
-                aia_g["cos_theta"],                         # [6] source-region heliocentric cos(theta)
+                u_c2,
+                u_aia,
+                1.0 - f_c2_kin[:, 1],
+                aia_g["early_wave"] * has_aia,
+                torch.tanh(f_aia_base[:, 1] / 0.8) * has_aia,
+                f_aia_base[:, 7] * has_aia,
+                aia_g["cos_theta"],
             ],
             dim=-1,
         )
+
+    def predict_log_transit_from_latents_only(
+        self,
+        z_c2: torch.Tensor | None,
+        z_aia: torch.Tensor | None,
+        has_aia: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """
+        提取最终锁定第二阶段回归器中“双源冻结编码器 -> ln T”的可微线性有效通路，
+        供时间 IG（图 5b）与空间 IG（图 6）统一计算：
+          - 若锁定 Simple-Ridge (use_direct_latent_ridge == 1)：即为完整线性回归输出；
+          - 若锁定 DBM/物理回归：即为 (z_C2 -> u_C2 -> ln T) + (z_AIA -> u_AIA -> ln T) 正式回归器路径。
+        """
+        if bool(self.use_direct_latent_ridge.item()):
+            if self.modality == "dual":
+                assert z_c2 is not None and z_aia is not None
+                ha = has_aia.unsqueeze(-1).float() if has_aia is not None else torch.ones_like(z_aia[:, :1]).float()
+                lat = torch.cat([z_c2.float(), z_aia.float() * ha], dim=-1)
+            elif self.modality == "c2_only":
+                assert z_c2 is not None
+                lat = z_c2.float()
+            else:
+                assert z_aia is not None
+                lat = z_aia.float()
+            return lat @ self.direct_latent_w.float() + self.direct_latent_b.float()
+
+        reg_w = self.reg_linear.weight.squeeze(0).float()
+        f_std = self.feat_std.float().clamp(min=1e-4)
+        out = self.base_log_hours.float() + self.reg_linear.bias.squeeze(0).float()
+        if self.modality == "dual":
+            assert z_c2 is not None and z_aia is not None
+            c2_eff = self.c2_invdbm_w[: self.z_dim].float() * (reg_w[0] / f_std[0])
+            aia_eff = self.aia_invdbm_w[: self.z_dim].float() * (reg_w[1] / f_std[1])
+            ha = has_aia.float() if has_aia is not None else torch.ones(z_c2.size(0), device=z_c2.device)
+            c2_missing_eff = self.c2_invdbm_w[: self.z_dim].float() * (reg_w[1] / f_std[1])
+            out = (
+                out
+                + (z_c2.float() * c2_eff.unsqueeze(0)).sum(dim=-1)
+                + ha * (z_aia.float() * aia_eff.unsqueeze(0)).sum(dim=-1)
+                + (1.0 - ha) * (z_c2.float() * c2_missing_eff.unsqueeze(0)).sum(dim=-1)
+            )
+            return out
+        if self.modality == "c2_only":
+            assert z_c2 is not None
+            c2_eff = self.c2_invdbm_w[: self.z_dim].float() * (reg_w[0] / f_std[0])
+            return out + (z_c2.float() * c2_eff.unsqueeze(0)).sum(dim=-1)
+        assert z_aia is not None
+        aia_eff = self.aia_invdbm_w[: self.z_dim].float() * (reg_w[0] / f_std[0])
+        return out + (z_aia.float() * aia_eff.unsqueeze(0)).sum(dim=-1)
 
     def forward(
         self,
@@ -775,6 +843,11 @@ class OnlineTransitHead(nn.Module):
         z_c2: torch.Tensor | None,
         z_aia: torch.Tensor | None,
     ) -> torch.Tensor:
+        if bool(self.use_direct_latent_ridge.item()):
+            has_aia = (aia_mask.sum(dim=1) > 0.5).float()
+            log_t = self.predict_log_transit_from_latents_only(z_c2, z_aia, has_aia=has_aia)
+            return torch.exp(log_t.clamp(2.4, 5.2)).clamp(15.0, 130.0)
+
         raw_f = self.build_feature_vector(c2_seq, c2_mask, aia_seq, aia_mask, z_c2, z_aia)
         norm_f = ((raw_f - self.feat_mean.float()) / self.feat_std.float().clamp(min=1e-4)).clamp(-8.0, 8.0)
         log_t = self.base_log_hours.float() + self.reg_linear(norm_f.to(self.reg_linear.weight.dtype)).squeeze(-1).float()
@@ -782,7 +855,7 @@ class OnlineTransitHead(nn.Module):
 
 
 class CoroEvoCast(nn.Module):
-    """Dual-source SDO/AIA 193 A + SOHO/LASCO C2 forecasting model (152,133 inference parameters)."""
+    """SDO/AIA 193 Å + SOHO/LASCO C2 轻量双源预报模型。"""
 
     def __init__(
         self,
@@ -793,12 +866,16 @@ class CoroEvoCast(nn.Module):
         dropout: float = 0.25,
         temporal_arch: str = "causal_tcn",
         enable_transit_forecast: bool = True,
+        aia_aux_mode: str = "unordered_disk_amp",
+        use_stage1_handcrafted_8d: bool = True,
     ) -> None:
         super().__init__()
         self.modality = modality
         self.z_dim = z_dim
         self.temporal_arch = temporal_arch
         self.enable_transit_forecast = bool(enable_transit_forecast)
+        self.aia_aux_mode = aia_aux_mode
+        self.use_stage1_handcrafted_8d = bool(use_stage1_handcrafted_8d)
 
         if modality in ("dual", "c2_only"):
             self.c2_spatial: FrameEncoder2D | None = FrameEncoder2D(in_channels=3, embed_dim=embed_dim)
@@ -810,7 +887,7 @@ class CoroEvoCast(nn.Module):
             self.c2_aux_head: nn.Module | None = nn.Sequential(
                 nn.Linear(z_dim, 32),
                 nn.GELU(),
-                nn.Linear(32, 2),  # [norm_log_v, norm_width]
+                nn.Linear(32, 2),
             )
         else:
             self.c2_spatial = None
@@ -819,14 +896,16 @@ class CoroEvoCast(nn.Module):
 
         if modality in ("dual", "aia_only"):
             self.aia_spatial: FrameEncoder2D | None = FrameEncoder2D(in_channels=3, embed_dim=embed_dim)
-            if temporal_arch == "mean_pool":
-                self.aia_temporal: nn.Module | None = MaskedMeanTemporalPool(
-                    embed_dim=embed_dim, tcn_dim=tcn_dim, out_dim=z_dim, dropout=dropout
-                )
-                self.aia_order_head: nn.Module | None = None
-            else:
-                self.aia_temporal = CausalTemporalNet(embed_dim=embed_dim, tcn_dim=tcn_dim, out_dim=z_dim, dropout=dropout)
-                self.aia_order_head = nn.Sequential(nn.Linear(z_dim, 32), nn.GELU(), nn.Linear(32, 1))
+            self.aia_temporal: nn.Module | None = (
+                MaskedMeanTemporalPool(embed_dim=embed_dim, tcn_dim=tcn_dim, out_dim=z_dim, dropout=dropout)
+                if temporal_arch == "mean_pool"
+                else CausalTemporalNet(embed_dim=embed_dim, tcn_dim=tcn_dim, out_dim=z_dim, dropout=dropout)
+            )
+            self.aia_order_head: nn.Module | None = (
+                nn.Sequential(nn.Linear(z_dim, 32), nn.GELU(), nn.Linear(32, 1))
+                if (aia_aux_mode == "legacy_order" and temporal_arch != "mean_pool")
+                else None
+            )
         else:
             self.aia_spatial = None
             self.aia_temporal = None
@@ -844,7 +923,6 @@ class CoroEvoCast(nn.Module):
         self.register_buffer("missing_aia_logit_shift", torch.tensor(0.0))
         self.register_buffer("has_trained_c2_aux", torch.tensor(0, dtype=torch.uint8))
 
-        # Dual-source heads: low-corona classification branch & C2 fallback branch for the 8 missing-AIA events
         if modality == "dual":
             self._missing_aia_phys: SolarImageSummaryExtractor | None = SolarImageSummaryExtractor()
             self.c2_missing_aia_head: nn.Module | None = nn.Sequential(
@@ -859,8 +937,7 @@ class CoroEvoCast(nn.Module):
             self.c2_missing_aia_head = None
             self.aia_disk_head = None
 
-        # Auxiliary pretraining heads (removed before inference) and Stage-2 transit head
-        with torch.random.fork_rng():
+        with torch.random.fork_rng(devices=[]):
             torch.manual_seed(0)
             self.c2_dbm_aux_head: nn.Module | None = (
                 nn.Sequential(nn.Linear(z_dim, 24), nn.GELU(), nn.Linear(24, 1))
@@ -869,7 +946,7 @@ class CoroEvoCast(nn.Module):
             )
             self.aia_phys_aux_head: nn.Module | None = (
                 nn.Sequential(nn.Linear(z_dim, 24), nn.GELU(), nn.Linear(24, 7))
-                if modality in ("dual", "aia_only")
+                if (modality in ("dual", "aia_only") and aia_aux_mode != "none")
                 else None
             )
             self.transit_head: OnlineTransitHead | None = (
@@ -878,27 +955,14 @@ class CoroEvoCast(nn.Module):
                 else None
             )
 
-    @staticmethod
-    def _to_unordered_bag_frames(seq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """Remove implicit temporal reference and running-diff cues for the Time-Averaged control."""
-        m = (mask > 0.5).to(seq.dtype).view(seq.size(0), seq.size(1), 1, 1)
-        denom = m.sum(dim=1, keepdim=True).clamp(min=1.0)
-        ch0 = seq[:, :, 0]
-        bdi = seq[:, :, 1]
-        bdi_mean = (bdi * m).sum(dim=1, keepdim=True) / denom
-        ch1_unordered = (bdi - bdi_mean).abs() * m
-        return torch.stack([ch0, ch1_unordered, torch.zeros_like(ch0)], dim=2)
-
     def encode_c2(self, c2_seq: torch.Tensor, c2_mask: torch.Tensor) -> torch.Tensor:
+        """编码 23 步 LASCO C2 序列（公平保留完整 3 通道，绝不抹零 RDI）。"""
         assert self.c2_spatial is not None and self.c2_temporal is not None
-        if self.temporal_arch == "mean_pool":
-            c2_seq = self._to_unordered_bag_frames(c2_seq, c2_mask)
         return self.c2_temporal(self.c2_spatial(c2_seq, c2_mask), c2_mask)
 
     def encode_aia(self, aia_seq: torch.Tensor, aia_mask: torch.Tensor) -> torch.Tensor:
+        """编码 23 步 AIA 193 Å 序列（公平保留完整 3 通道，绝不抹零 RDI）。"""
         assert self.aia_spatial is not None and self.aia_temporal is not None
-        if self.temporal_arch == "mean_pool":
-            aia_seq = self._to_unordered_bag_frames(aia_seq, aia_mask)
         return self.aia_temporal(self.aia_spatial(aia_seq, aia_mask), aia_mask)
 
     def predict_c2_kinematics(self, z_c2: torch.Tensor) -> torch.Tensor:
@@ -906,38 +970,33 @@ class CoroEvoCast(nn.Module):
         return self.c2_aux_head(z_c2)
 
     def remove_auxiliary_heads_for_inference(self) -> None:
-        """Remove training-only auxiliary heads prior to validation and testing (retains 152,133 inference params)."""
         self.aia_order_head = None
         self.c2_dbm_aux_head = None
         self.aia_phys_aux_head = None
 
-    def forward(
+    def classify_from_latents(
         self,
-        c2_seq: torch.Tensor,
+        z_c2: torch.Tensor | None,
+        z_aia: torch.Tensor | None,
         c2_mask: torch.Tensor,
-        aia_seq: torch.Tensor,
         aia_mask: torch.Tensor,
-        compute_aux: bool = False,
-        compute_transit: bool = False,
-        aia_order_label: torch.Tensor | None = None,
-        aia_order_valid: torch.Tensor | None = None,
-        aia_rev_seq: torch.Tensor | None = None,
-    ) -> dict[str, torch.Tensor]:
-        r_c2 = (c2_mask > 0.5).to(c2_seq.dtype).mean(dim=1)
-        r_aia = (aia_mask > 0.5).to(aia_seq.dtype).mean(dim=1)
-
-        z_c2 = self.encode_c2(c2_seq, c2_mask) if self.modality in ("dual", "c2_only") else None
-        z_aia = self.encode_aia(aia_seq, aia_mask) if self.modality in ("dual", "aia_only") else None
-
-        c2_for_aux = self._to_unordered_bag_frames(c2_seq, c2_mask) if self.temporal_arch == "mean_pool" else c2_seq
-        aia_for_aux = self._to_unordered_bag_frames(aia_seq, aia_mask) if self.temporal_arch == "mean_pool" else aia_seq
-
-        has_trained_kin = bool(self.has_trained_c2_aux.item())
-        c2_kin_raw = (
-            self.predict_c2_kinematics(z_c2)
-            if (z_c2 is not None and self.c2_aux_head is not None and (compute_aux or has_trained_kin))
-            else None
+        c2_seq: torch.Tensor | None = None,
+        return_details: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """
+        统一的分类推理与 IG 归因路径（与 forward()['logits'] 共享 100% 相同的代码实现）：
+          - 正常输入与局部缺帧时走门控融合 + aia_disk_head；
+          - 当 AIA 整源缺失 (r_aia <= 1e-6) 且处于推理态时走 c2_missing_aia_head 备用分支；
+          - 推理态备用分支已移除旧版的 3 处 .detach()，因此分类数值保持 0.0 变化，
+            同时 C2 输入梯度完整保留、可微反传！
+        """
+        dtype_ref = (
+            z_c2.dtype
+            if z_c2 is not None
+            else (z_aia.dtype if z_aia is not None else torch.float32)
         )
+        r_c2 = (c2_mask > 0.5).to(dtype_ref).mean(dim=1)
+        r_aia = (aia_mask > 0.5).to(dtype_ref).mean(dim=1)
 
         if self.modality == "dual":
             assert z_c2 is not None and z_aia is not None and self.fusion is not None
@@ -971,30 +1030,74 @@ class CoroEvoCast(nn.Module):
         )
         if need_fallback:
             assert z_c2 is not None and self.c2_missing_aia_head is not None and self._missing_aia_phys is not None
-            f_c2_8d = self._missing_aia_phys.extract_c2_feats(c2_for_aux, c2_mask, fast_pool=True).detach().to(z_c2.dtype)
-            c2_kin_2d = c2_kin_raw.detach().to(z_c2.dtype) if (c2_kin_raw is not None and has_trained_kin) else z_c2.new_zeros((z_c2.size(0), 2))
-            fb_raw = self.c2_missing_aia_head(torch.cat([z_c2.detach(), f_c2_8d, c2_kin_2d], dim=-1)).squeeze(-1)
-            fb_aligned = fb_raw * self.missing_aia_logit_scale.to(fb_raw.dtype) + self.missing_aia_logit_shift.to(fb_raw.dtype)
+            has_trained_kin = bool(self.has_trained_c2_aux.item()) and (self.c2_aux_head is not None)
+            c2_kin_2d = (
+                self.predict_c2_kinematics(z_c2).to(z_c2.dtype)
+                if has_trained_kin
+                else z_c2.new_zeros((z_c2.size(0), 2))
+            )
+            if c2_seq is not None and self.use_stage1_handcrafted_8d:
+                # 关键修复：推理态不在此处 .detach()，保留 C2 图像 -> f_c2_8d / z_c2 的完整梯度通路
+                f_c2_8d = self._missing_aia_phys.extract_c2_feats(
+                    c2_seq,
+                    c2_mask,
+                    fast_pool=True,
+                    unordered=(self.temporal_arch == "mean_pool"),
+                ).to(z_c2.dtype)
+            else:
+                f_c2_8d = z_c2.new_zeros((z_c2.size(0), 8))
+            fb_in = torch.cat([z_c2, f_c2_8d, c2_kin_2d], dim=-1)
+            fb_raw = self.c2_missing_aia_head(fb_in).squeeze(-1)
+            fb_aligned = fb_raw * self.missing_aia_logit_scale.to(fb_raw.dtype) + self.missing_aia_logit_shift.to(
+                fb_raw.dtype
+            )
             has_aia_1d = (r_aia > 1e-6).to(main_logits.dtype)
             logits = has_aia_1d * main_logits + (1.0 - has_aia_1d) * fb_aligned
         else:
             logits = main_logits
 
+        if return_details:
+            return logits, gate, z_fused, disk_logits
+        return logits
+
+    def forward(
+        self,
+        c2_seq: torch.Tensor,
+        c2_mask: torch.Tensor,
+        aia_seq: torch.Tensor,
+        aia_mask: torch.Tensor,
+        compute_aux: bool = False,
+        compute_transit: bool = False,
+        aia_order_label: torch.Tensor | None = None,
+        aia_order_valid: torch.Tensor | None = None,
+        aia_rev_seq: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        z_c2 = self.encode_c2(c2_seq, c2_mask) if self.modality in ("dual", "c2_only") else None
+        z_aia = self.encode_aia(aia_seq, aia_mask) if self.modality in ("dual", "aia_only") else None
+
+        logits, gate, z_fused, disk_logits = self.classify_from_latents(
+            z_c2, z_aia, c2_mask, aia_mask, c2_seq=c2_seq, return_details=True
+        )
+
         out: dict[str, torch.Tensor] = {"logits": logits, "gate": gate, "z_fused": z_fused}
         if disk_logits is not None:
             out["disk_logits"] = disk_logits
         if compute_transit and self.transit_head is not None:
-            out["transit_hours"] = self.transit_head(c2_for_aux, c2_mask, aia_for_aux, aia_mask, z_c2, z_aia)
+            out["transit_hours"] = self.transit_head(c2_seq, c2_mask, aia_seq, aia_mask, z_c2, z_aia)
 
         if compute_aux:
-            if c2_kin_raw is not None:
-                out["c2_aux_pred"] = c2_kin_raw
+            if z_c2 is not None and self.c2_aux_head is not None:
+                out["c2_aux_pred"] = self.predict_c2_kinematics(z_c2)
             if z_c2 is not None and self.c2_dbm_aux_head is not None:
                 out["c2_dbm_aux_pred"] = self.c2_dbm_aux_head(z_c2).squeeze(-1)
             if z_aia is not None and self.aia_phys_aux_head is not None and self.transit_head is not None:
                 out["aia_phys_aux_pred"] = self.aia_phys_aux_head(z_aia)
                 with torch.no_grad():
-                    fa = self.transit_head._summary_helper.extract_aia_feats(aia_for_aux, aia_mask)
+                    # 对等排列不变日面活动幅度监督：对 unordered=True 屏蔽 dim_late_minus_early，保证 4 组完全对等且排列不变
+                    is_unord_aux = (self.aia_aux_mode == "unordered_disk_amp") or (self.temporal_arch == "mean_pool")
+                    fa = self.transit_head._summary_helper.extract_aia_feats(
+                        aia_seq, aia_mask, unordered=is_unord_aux
+                    )
                     out["aia_phys_aux_target"] = torch.stack(
                         [
                             torch.tanh(fa[:, 1] / 0.35),

@@ -1,0 +1,16 @@
+{
+  "n_positive_events": 94,
+  "n_seeds_verified": 5,
+  "m_integration_steps": 20,
+  "baseline": "zero_quiet_corona_tensor (X' = 0)",
+  "stage1_target": "classify_from_latents() classification logit",
+  "stage2_target": "Stage-2 frozen encoder-to-DBM-to-ln(T) pathway (excludes non-encoder handcrafted image summary columns 2..6)",
+  "stage1_aia_share_pct": 87.33,
+  "stage1_c2_share_pct": 12.67,
+  "stage2_c2_share_pct": 48.32,
+  "stage2_aia_share_pct": 51.68,
+  "completeness_stage1_median_abs_residual": 0.00668,
+  "completeness_stage1_median_rel_err_pct": 0.368,
+  "completeness_stage2_median_abs_residual": 0.00094,
+  "completeness_stage2_median_rel_err_pct": 0.953
+}

@@ -1,0 +1,4 @@
+Dataset Partition,Wide-Angle CMEs (>=120 deg),Full / Partial Halos,NASA Backside Neg. Halos (incl. 90b),Eruption Clusters (4-d Gap),All Hit Members,Primary / Isolated Drivers,Dst <= -100 nT (CMEs / Unique RC),"Transit Time Mean±SD (Med [IQR], h)"
+Historical Period (2010-08 – 2021-12),"1,439","329 / 1,110",154 (175),208,92 (6.4%),86 / 79,22 / 20,"70.4 ± 20.2 (66.7 [54.6, 83.9])"
+Chronological Test (2022-01 – 2026-06),"1,103",281 / 822,68 (139),88,94 (8.5%),65 / 36,33 / 16,"64.3 ± 18.6 (62.5 [52.3, 77.4])"
+Full 16-Yr Catalog (2010-08 – 2026-06),"2,542","610 / 1,932",222 (314),296,186 (7.3%),151 / 115,55 / 36,"67.8 ± 19.7 (65.7 [53.1, 79.1])"

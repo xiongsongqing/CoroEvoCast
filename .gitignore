@@ -10,18 +10,19 @@ __pycache__/
 venv/
 env/
 
-# Large local scientific image tensors (rebuilt locally via src/build_dataset.py)
+# Large local scientific image tensor cache (~7.5 GB, rebuilt locally via src/build_dataset.py)
 data/events_npz/
-*.npz
 *.tar
 *.tar.gz
 *.fits
 *.fts
 
-# Generated runtime artifacts (checkpoints, logs, regenerated plots)
-output/
-*.pt
-*.pth
+# Generated runtime scratch directories (keep locked output/formal_final/ release artifacts tracked)
+reports/
+output/*
+!output/formal_final/
+output/formal_final/features/
+output/formal_final/logs/
 
 # OS / IDE files
 .DS_Store

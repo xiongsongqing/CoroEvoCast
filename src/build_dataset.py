@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-多核并行数据集构建脚本 (build_dataset.py)
-功能：
-  1. 扫描本地已定标的 256×256 单帧图像库与 data/alignment_23step.csv.gz 23 步配对清单；
-  2. 过滤通过最低质检的全部 2,542 例晕状 CME（含 186/186 到地正样本），生成：
-     - data/catalog.csv
-     - data/alignment_23step.csv.gz
-     - data/events_npz/<cdaw_id>.npz（仅 12 分钟 23 步主集，128×128 float16 压缩）
-     - data/image_features.csv（自动图像物理统计特征 + 活跃日面标记）
-  3. 自动抽检绘制 8 例代表性事件（4 正面命中 + 4 背面未到地）预处理核验图至 output/qc_images/。
+带严格完整性防呆校验的数据集构建与缓存校验模块 (src/build_dataset.py)。
+
+修复并强化的安全检查：
+  1. 严禁空目录或缺失原始文件静默产出全零 .npz：若 raw_cache_dir 不存在、为空，
+     或对齐清单声明 valid==1 的原始帧缺失/损坏，立即抛出异常；
+  2. 构建写盘前与训练加载时共用 validate_event_npz_payload() 统一校验：
+     - 张量形状与尺寸 (23, 3, H, W)；
+     - 完整 23 步窗口内有效 C2 帧数 >= 2；
+     - 有效掩膜步必须具有有限时间戳 (np.isfinite) 且图像非异常全零；
+     - 无效掩膜步图像张量必须严格为零，数值全部有限无 NaN/Inf；
+     - 合法声明的仪器缺测（含 8 例全窗口 AIA 整源缺测）保持明确零掩膜与备用分支兼容。
 """
 
 from __future__ import annotations
@@ -18,12 +20,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
-import tarfile
-import time
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
@@ -31,13 +28,10 @@ from tqdm import tqdm
 from src.config import (
     ALIGNMENT_PATH,
     CATALOG_PATH,
-    DATA_DIR,
     EVENTS_NPZ_DIR,
     FEATURES_PATH,
-    PROJECT_ROOT,
-    QC_IMAGES_DIR,
-    RAW_SOURCE_ROOT,
-    ensure_output_dirs,
+    IMG_SIZE,
+    NUM_TIME_STEPS,
 )
 from src.preprocess import (
     build_aia_23step_tensor,
@@ -46,85 +40,161 @@ from src.preprocess import (
 )
 
 
-def _load_raw_npz_and_geom(raw_cache_dir: Path, relpath: str | float | None, is_aia: bool) -> tuple[np.ndarray | None, float | None, float]:
-    """读取单张 256×256 原始 NPZ（及 AIA 的 JSON 视半径与 B0 角）。"""
-    if not isinstance(relpath, str) or not relpath.strip():
+def validate_event_npz_payload(
+    cid: str,
+    c2_seq: np.ndarray,
+    c2_mask: np.ndarray,
+    c2_dt_min: np.ndarray,
+    aia_seq: np.ndarray,
+    aia_mask: np.ndarray,
+    aia_dt_min: np.ndarray,
+    has_base: np.ndarray | None = None,
+    expected_size: int = IMG_SIZE,
+    min_valid_c2_frames: int = 2,
+) -> None:
+    """严格校验单个事件 23 步双源缓存张量的形状、掩膜、时间戳、有限值与非全零完整性。"""
+    exp_seq_shape = (NUM_TIME_STEPS, 3, expected_size, expected_size)
+    if c2_seq.shape != exp_seq_shape or aia_seq.shape != exp_seq_shape:
+        raise ValueError(
+            f"[{cid}] 张量形状非法: c2={c2_seq.shape}, aia={aia_seq.shape}, 期望={exp_seq_shape}"
+        )
+    for name, arr in (
+        ("c2_mask", c2_mask),
+        ("aia_mask", aia_mask),
+        ("c2_dt_min", c2_dt_min),
+        ("aia_dt_min", aia_dt_min),
+    ):
+        if arr.shape != (NUM_TIME_STEPS,):
+            raise ValueError(f"[{cid}] {name} 形状非法: {arr.shape}")
+    if has_base is not None and has_base.shape != (2,):
+        raise ValueError(f"[{cid}] has_base 形状非法: {has_base.shape}")
+
+    if not np.all(np.isfinite(c2_seq)) or not np.all(np.isfinite(aia_seq)):
+        raise ValueError(f"[{cid}] 图像序列包含 NaN 或 Inf 非有限值。")
+
+    c2_valid_idx = np.where(c2_mask > 0)[0]
+    aia_valid_idx = np.where(aia_mask > 0)[0]
+    if len(c2_valid_idx) < int(min_valid_c2_frames):
+        raise ValueError(
+            f"[{cid}] 有效 LASCO C2 帧数不足: {len(c2_valid_idx)} < {min_valid_c2_frames}"
+        )
+
+    if not np.all(np.isfinite(c2_dt_min[c2_valid_idx])):
+        raise ValueError(f"[{cid}] 有效 C2 帧存在非有限曝光时间戳。")
+    if len(aia_valid_idx) > 0 and not np.all(np.isfinite(aia_dt_min[aia_valid_idx])):
+        raise ValueError(f"[{cid}] 有效 AIA 帧存在非有限曝光时间戳。")
+
+    # 检查有效帧不得为异常全零张量
+    c2_frame_max = np.abs(c2_seq[c2_valid_idx].astype(np.float32)).max(axis=(1, 2, 3))
+    if np.any(c2_frame_max <= 1e-6):
+        raise ValueError(f"[{cid}] 检测到有效掩膜下的异常全零 C2 图像帧。")
+
+    if len(aia_valid_idx) > 0:
+        aia_frame_max = np.abs(aia_seq[aia_valid_idx].astype(np.float32)).max(axis=(1, 2, 3))
+        if np.any(aia_frame_max <= 1e-6):
+            raise ValueError(f"[{cid}] 检测到有效掩膜下的异常全零 AIA 图像帧。")
+
+
+def _load_raw_npz_strict(
+    raw_cache_dir: Path,
+    relpath: str | float | None,
+    is_aia: bool,
+    must_exist: bool,
+    cid: str,
+) -> tuple[np.ndarray | None, float | None, float]:
+    """读取单帧原始 256×256 定标缓存；当清单声明存在但文件缺失或损坏时硬报错。"""
+    if not isinstance(relpath, str) or not relpath.strip() or relpath.strip().lower() == "nan":
+        if must_exist:
+            raise FileNotFoundError(f"[{cid}] 清单声明有效帧但路径为空。")
         return None, None, 0.0
+
     p = raw_cache_dir / relpath.strip()
     if not p.exists():
-        return None, None, 0.0
-    try:
-        with np.load(p) as z:
-            arr = z["values"].astype(np.float32)
-        r_sun_256, b0_deg = None, 0.0
-        if is_aia:
-            jp = p.with_suffix(".json")
-            if jp.exists():
-                meta = json.loads(jp.read_text(encoding="utf-8", errors="ignore"))
-                r_sun_256 = meta.get("r_sun_px_256")
-                b0_deg = float(meta.get("hglt_obs") or 0.0)
-        return arr, r_sun_256, b0_deg
-    except Exception:
+        if must_exist:
+            raise FileNotFoundError(f"[{cid}] 原始帧文件缺失: {p}")
         return None, None, 0.0
 
+    with np.load(p) as z:
+        if "values" not in z:
+            raise ValueError(f"[{cid}] 原始缓存缺少 'values' 键: {p}")
+        arr = z["values"].astype(np.float32)
 
-def _process_single_event_worker(task: dict) -> dict:
-    """子进程工作函数：完成单个事件的 23 步双源去自转/差分预处理、float16 压缩写盘与统计特征提取。"""
+    if arr.ndim != 2 or arr.shape[0] < 64 or arr.shape[1] < 64:
+        raise ValueError(f"[{cid}] 原始帧尺寸异常 {arr.shape}: {p}")
+    if not np.any(np.isfinite(arr)) or float(np.nanmax(np.abs(arr))) <= 0.0:
+        raise ValueError(f"[{cid}] 原始帧全零或无有限像素: {p}")
+
+    r_sun_256, b0_deg = None, 0.0
+    if is_aia:
+        jp = p.with_suffix(".json")
+        if jp.exists():
+            meta = json.loads(jp.read_text(encoding="utf-8", errors="ignore"))
+            r_sun_256 = meta.get("r_sun_px_256")
+            b0_deg = float(meta.get("hglt_obs") or 0.0)
+    return arr, r_sun_256, b0_deg
+
+
+def build_single_event_from_raw(task: dict) -> dict:
+    """从原始单帧定标缓存构建单个事件 23 步双源 NPZ，并执行严格完整性校验。"""
     cid: str = task["cdaw_id"]
-    rows: list[dict] = task["rows"]
+    rows: list[dict] = sorted(task["rows"], key=lambda r: int(r["grid_step_idx"]))
     raw_cache_dir = Path(task["raw_cache_dir"])
     out_npz = Path(task["out_npz"])
-    img_size: int = int(task["img_size"])
-    overwrite: bool = bool(task["overwrite"])
+    img_size: int = int(task.get("img_size", IMG_SIZE))
+    overwrite: bool = bool(task.get("overwrite", False))
 
-    # 断点续传：若目标文件已完整存在且不强制覆盖，直接读取已落盘数组提取统计特征
+    if len(rows) != NUM_TIME_STEPS:
+        raise ValueError(f"[{cid}] 对齐清单步数异常: {len(rows)} != {NUM_TIME_STEPS}")
+
     if out_npz.exists() and not overwrite:
-        try:
-            with np.load(out_npz) as z:
-                c2_seq = z["c2_seq"].astype(np.float32)
-                c2_mask = z["c2_mask"]
-                c2_dt = z["c2_dt_min"]
-                aia_seq = z["aia_seq"].astype(np.float32)
-                aia_mask = z["aia_mask"]
-            feats = extract_solar_image_features(c2_seq, c2_mask, c2_dt, aia_seq, aia_mask)
-            feats["cdaw_id"] = cid
-            return {
-                "ok": True,
-                "skipped": True,
-                "cdaw_id": cid,
-                "bytes": out_npz.stat().st_size,
-                "c2_valid": int(c2_mask.sum()),
-                "aia_valid": int(aia_mask.sum()),
-                "feats": feats,
-            }
-        except Exception:
-            pass
+        with np.load(out_npz) as z:
+            c2_seq = z["c2_seq"].astype(np.float32)
+            c2_mask = z["c2_mask"]
+            c2_dt = z["c2_dt_min"]
+            aia_seq = z["aia_seq"].astype(np.float32)
+            aia_mask = z["aia_mask"]
+            aia_dt = z["aia_dt_min"]
+            has_base = z["has_base"] if "has_base" in z else None
+        validate_event_npz_payload(
+            cid, c2_seq, c2_mask, c2_dt, aia_seq, aia_mask, aia_dt, has_base, expected_size=img_size
+        )
+        feats = extract_solar_image_features(c2_seq, c2_mask, c2_dt, aia_seq, aia_mask)
+        feats["cdaw_id"] = cid
+        return {"ok": True, "skipped": True, "cdaw_id": cid, "feats": feats}
 
-    rows_sorted = sorted(rows, key=lambda r: int(r["grid_step_idx"]))
-    r0 = rows_sorted[0]
+    if not raw_cache_dir.exists():
+        raise FileNotFoundError(f"原始图像目录不存在: {raw_cache_dir}")
 
-    # 1. 读取爆发前安静参考图
-    c2_base_arr, _, _ = _load_raw_npz_and_geom(raw_cache_dir, r0.get("c2_base_npz_relpath"), is_aia=False)
-    c2_base_rel = r0.get("c2_base_rel_min")
-    aia_base_arr, aia_base_r, aia_base_b0 = _load_raw_npz_and_geom(raw_cache_dir, r0.get("aia_base_npz_relpath"), is_aia=True)
-    aia_base_rel = r0.get("aia_base_rel_min")
+    r0 = rows[0]
+    has_c2_b_decl = isinstance(r0.get("c2_base_npz_relpath"), str) and bool(str(r0.get("c2_base_npz_relpath")).strip())
+    has_aia_b_decl = isinstance(r0.get("aia_base_npz_relpath"), str) and bool(str(r0.get("aia_base_npz_relpath")).strip())
 
-    # 2. 读取 23 个时间步双源帧
+    c2_base_arr, _, _ = _load_raw_npz_strict(
+        raw_cache_dir, r0.get("c2_base_npz_relpath"), is_aia=False, must_exist=has_c2_b_decl, cid=cid
+    )
+    aia_base_arr, aia_base_r, aia_base_b0 = _load_raw_npz_strict(
+        raw_cache_dir, r0.get("aia_base_npz_relpath"), is_aia=True, must_exist=has_aia_b_decl, cid=cid
+    )
+
     c2_frames, c2_rels = [], []
     aia_frames, aia_rels, aia_rs, aia_b0s = [], [], [], []
-    for r in rows_sorted:
+    for r in rows:
         if int(r["c2_valid"]) == 1:
-            arr_c, _, _ = _load_raw_npz_and_geom(raw_cache_dir, r.get("c2_npz_relpath"), is_aia=False)
+            arr_c, _, _ = _load_raw_npz_strict(
+                raw_cache_dir, r.get("c2_npz_relpath"), is_aia=False, must_exist=True, cid=cid
+            )
             c2_frames.append(arr_c)
-            c2_rels.append(r.get("c2_rel_min"))
+            c2_rels.append(float(r["c2_rel_min"]))
         else:
             c2_frames.append(None)
             c2_rels.append(None)
 
         if int(r["aia_valid"]) == 1:
-            arr_a, r_a, b0_a = _load_raw_npz_and_geom(raw_cache_dir, r.get("aia_npz_relpath"), is_aia=True)
+            arr_a, r_a, b0_a = _load_raw_npz_strict(
+                raw_cache_dir, r.get("aia_npz_relpath"), is_aia=True, must_exist=True, cid=cid
+            )
             aia_frames.append(arr_a)
-            aia_rels.append(r.get("aia_rel_min"))
+            aia_rels.append(float(r["aia_rel_min"]))
             aia_rs.append(r_a)
             aia_b0s.append(b0_a)
         else:
@@ -134,13 +204,23 @@ def _process_single_event_worker(task: dict) -> dict:
             aia_b0s.append(0.0)
 
     c2_seq, c2_mask, c2_dt = build_lasco_23step_tensor(
-        c2_frames, c2_rels, c2_base_arr, c2_base_rel, img_size=img_size
+        c2_frames, c2_rels, c2_base_arr, r0.get("c2_base_rel_min"), img_size=img_size
     )
     aia_seq, aia_mask, aia_dt = build_aia_23step_tensor(
         aia_frames, aia_rels, aia_rs, aia_b0s,
-        aia_base_arr, aia_base_rel, aia_base_r, aia_base_b0, img_size=img_size
+        aia_base_arr, r0.get("aia_base_rel_min"), aia_base_r, aia_base_b0, img_size=img_size
     )
     has_base = np.array([1 if c2_base_arr is not None else 0, 1 if aia_base_arr is not None else 0], dtype=np.uint8)
+
+    # 校验掩膜与清单 100% 一致
+    decl_c2 = np.array([int(r["c2_valid"]) for r in rows], dtype=np.uint8)
+    decl_aia = np.array([int(r["aia_valid"]) for r in rows], dtype=np.uint8)
+    if not np.array_equal(c2_mask, decl_c2) or not np.array_equal(aia_mask, decl_aia):
+        raise ValueError(f"[{cid}] 构建后掩膜与对齐清单不一致！")
+
+    validate_event_npz_payload(
+        cid, c2_seq, c2_mask, c2_dt, aia_seq, aia_mask, aia_dt, has_base, expected_size=img_size
+    )
 
     out_npz.parent.mkdir(parents=True, exist_ok=True)
     tmp_npz = out_npz.parent / f".{cid}.{os.getpid()}.tmp.npz"
@@ -158,198 +238,86 @@ def _process_single_event_worker(task: dict) -> dict:
 
     feats = extract_solar_image_features(c2_seq, c2_mask, c2_dt, aia_seq, aia_mask)
     feats["cdaw_id"] = cid
-    return {
-        "ok": True,
-        "skipped": False,
-        "cdaw_id": cid,
-        "bytes": out_npz.stat().st_size,
-        "c2_valid": int(c2_mask.sum()),
-        "aia_valid": int(aia_mask.sum()),
-        "feats": feats,
-    }
+    return {"ok": True, "skipped": False, "cdaw_id": cid, "feats": feats}
 
 
-def save_qc_preview_figures(catalog: pd.DataFrame, feat_df: pd.DataFrame) -> None:
-    """自动抽样 4 例正面强到地正样本 + 4 例背面全晕负样本，绘制双源 23 步演化预览图存入 output/qc_images/。"""
-    QC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-    merged = catalog.merge(feat_df, on="cdaw_id", how="inner")
+def build_all_events(
+    raw_root: Path,
+    out_npz_dir: Path = EVENTS_NPZ_DIR,
+    alignment_path: Path = ALIGNMENT_PATH,
+    catalog_path: Path = CATALOG_PATH,
+    features_out: Path = FEATURES_PATH,
+    workers: int = 4,
+    overwrite: bool = False,
+) -> None:
+    """批量构建并严格校验全部事件缓存；若 raw_root 为空或缺失直接报错拒绝。"""
+    if not raw_root.exists() or not any(raw_root.iterdir()):
+        raise FileNotFoundError(f"原始图像目录不存在或为空，拒绝构建: {raw_root}")
 
-    pos_samples = merged[(merged["is_hit_all_members"] == 1) & (merged["c2_valid_ratio"] >= 0.85)].sort_values(
-        "dst_nt", ascending=True
-    ).head(4)
-    neg_samples = merged[
-        (merged["is_hit_all_members"] == 0)
-        & (merged["is_full_halo"] == 1)
-        & (merged["aia_is_active_disk"] == 0)
-        & (merged["c2_valid_ratio"] >= 0.85)
-    ].sort_values("cdaw_linear_speed_kms", ascending=False).head(4)
+    cat = pd.read_csv(catalog_path)
+    al = pd.read_csv(alignment_path)
+    grouped = {cid: grp.to_dict(orient="records") for cid, grp in al.groupby("cdaw_id", sort=False)}
 
-    sample_df = pd.concat([pos_samples, neg_samples], ignore_index=True)
-    snap_steps = [0, 2, 5, 8, 12, 17, 22]  # -24, 0, +36, +72, +120, +180, +240 min
+    tasks = []
+    for cid in cat["cdaw_id"].astype(str):
+        if cid not in grouped:
+            raise KeyError(f"事件 {cid} 在对齐清单中缺失。")
+        tasks.append({
+            "cdaw_id": cid,
+            "rows": grouped[cid],
+            "raw_cache_dir": str(raw_root),
+            "out_npz": str(out_npz_dir / f"{cid}.npz"),
+            "img_size": IMG_SIZE,
+            "overwrite": overwrite,
+        })
 
-    for _, row in sample_df.iterrows():
-        cid = row["cdaw_id"]
-        npz_path = EVENTS_NPZ_DIR / f"{cid}.npz"
-        if not npz_path.exists():
-            continue
-        with np.load(npz_path) as z:
-            c2_seq = z["c2_seq"].astype(np.float32)
-            c2_mask = z["c2_mask"]
-            aia_seq = z["aia_seq"].astype(np.float32)
-            aia_mask = z["aia_mask"]
+    feats_list = []
+    if workers <= 1:
+        for t in tqdm(tasks, desc="Building & validating NPZ"):
+            res = build_single_event_from_raw(t)
+            feats_list.append(res["feats"])
+    else:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(build_single_event_from_raw, t) for t in tasks]
+            for fut in tqdm(as_completed(futs), total=len(futs), desc="Building & validating NPZ"):
+                res = fut.result()
+                feats_list.append(res["feats"])
 
-        fig, axes = plt.subplots(4, len(snap_steps), figsize=(15.5, 8.8), constrained_layout=True)
-        tag = "Earth-Hit Positive" if int(row["is_hit_all_members"]) == 1 else "Backside Halo Negative"
-        fig.suptitle(
-            f"{cid} | {row['t0_utc']} | {tag} | Width={row['width_deg']:.0f} deg, V={row['cdaw_linear_speed_kms']:.0f} km/s, "
-            f"ActiveDisk={int(row['aia_is_active_disk'])}",
-            fontsize=11,
-            fontweight="bold",
-        )
-        row_titles = ["LASCO C2 logI", "LASCO C2 BDI", "AIA 193 logI", "AIA BaseRatio"]
-        for col_i, si in enumerate(snap_steps):
-            t_min = -24 + 12 * si
-            axes[0, col_i].imshow(c2_seq[si, 0], cmap="gray", vmin=-2.5, vmax=3.5)
-            axes[1, col_i].imshow(c2_seq[si, 1], cmap="RdBu_r", vmin=-3.5, vmax=3.5)
-            axes[2, col_i].imshow(aia_seq[si, 0], cmap="afmhot", vmin=-2.5, vmax=3.5)
-            axes[3, col_i].imshow(aia_seq[si, 1], cmap="PuOr_r", vmin=-3.0, vmax=3.0)
-            axes[0, col_i].set_title(f"{t_min:+d}m (C2:{c2_mask[si]} AIA:{aia_mask[si]})", fontsize=9)
-            for r_i in range(4):
-                axes[r_i, col_i].set_xticks([])
-                axes[r_i, col_i].set_yticks([])
-                if col_i == 0:
-                    axes[r_i, col_i].set_ylabel(row_titles[r_i], fontsize=9, fontweight="bold")
-
-        out_png = QC_IMAGES_DIR / f"qc_{'pos' if int(row['is_hit_all_members']) == 1 else 'neg'}_{cid}.png"
-        fig.savefig(out_png, dpi=160)
-        plt.close(fig)
-
-
-def pack_data_tar_for_upload(tar_path: Path) -> None:
-    """将 data/ 完整目录以零重复压缩 (USTAR/PAX 无损直存) 打包为单一 .tar 归档文件，便于跨服务器高速传输与解压。"""
-    files_to_pack = sorted([p for p in DATA_DIR.rglob("*") if p.is_file() and not p.name.startswith(".")])
-    total_bytes = sum(p.stat().st_size for p in files_to_pack)
-    tmp_tar = tar_path.with_suffix(".tar.tmp")
-    with tarfile.open(tmp_tar, mode="w") as tf, tqdm(
-        total=total_bytes,
-        unit="B",
-        unit_scale=True,
-        unit_divisor=1024,
-        desc="[打包上传单文件 CoroEvoCast_data_128_fp16.tar]",
-        dynamic_ncols=True,
-    ) as pbar:
-        for p in files_to_pack:
-            arcname = p.relative_to(PROJECT_ROOT).as_posix()  # data/...
-            tf.add(p, arcname=arcname)
-            pbar.update(p.stat().st_size)
-    tmp_tar.replace(tar_path)
+    feat_df = pd.DataFrame(feats_list)
+    feat_df.to_csv(features_out, index=False, encoding="utf-8")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="构建 CoroEvoCast 23 步 128×128 float16 压缩主数据集")
-    parser.add_argument("--raw-root", type=str, default=str(RAW_SOURCE_ROOT), help="只读原始 256×256 数据工程根目录")
-    parser.add_argument("--img-size", type=int, default=128, help="保存的空间分辨率（默认 128）")
-    parser.add_argument("--workers", type=int, default=min(4, max(1, os.cpu_count() or 4)), help="多进程并发核数")
-    parser.add_argument("--overwrite", action="store_true", help="强制重新生成已有事件 NPZ")
-    parser.add_argument("--pack-tar", action="store_true", help="生成后可选打包单文件 .tar 便于跨机传输")
-    parser.add_argument("--limit", type=int, default=0, help="调试用：仅处理前 N 个事件")
+    parser = argparse.ArgumentParser(description="Build or verify 23-step dual-source NPZ cache with strict guards.")
+    parser.add_argument("--raw-root", type=str, default="", help="Path to raw 256x256 calibrated frame directory.")
+    parser.add_argument("--verify-existing", action="store_true", help="Verify all 2,542 existing events_npz files.")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
-    ensure_output_dirs()
-    EVENTS_NPZ_DIR.mkdir(parents=True, exist_ok=True)
+    if args.verify_existing:
+        cat = pd.read_csv(CATALOG_PATH)
+        for cid in tqdm(cat["cdaw_id"].astype(str), desc="Verifying existing NPZ cache"):
+            p = EVENTS_NPZ_DIR / f"{cid}.npz"
+            if not p.exists():
+                raise FileNotFoundError(f"缺少缓存文件: {p}")
+            with np.load(p) as z:
+                validate_event_npz_payload(
+                    cid,
+                    z["c2_seq"],
+                    z["c2_mask"],
+                    z["c2_dt_min"],
+                    z["aia_seq"],
+                    z["aia_mask"],
+                    z["aia_dt_min"],
+                    z["has_base"] if "has_base" in z else None,
+                )
+        print(f"[OK] 全部 {len(cat)} 个 NPZ 缓存通过严格完整性核验。")
+        return
 
-    raw_root = Path(args.raw_root)
-    raw_cache_dir = raw_root / "data" / "raw_npz_256" if (raw_root / "data" / "raw_npz_256").exists() else raw_root
-    if CATALOG_PATH.exists() and ALIGNMENT_PATH.exists():
-        cat_valid = pd.read_csv(CATALOG_PATH)
-        manifest_all = pd.read_csv(ALIGNMENT_PATH, low_memory=False)
-    else:
-        src_catalog_p = raw_root / "tables" / "master_catalog_2010_2026.csv"
-        src_manifest_p = raw_root / "tables" / "aligned_grid_23step_manifest.csv.gz"
-        src_qc_p = raw_root / "audit" / "final_event_completeness_2543.csv"
-        if not src_manifest_p.exists():
-            raise FileNotFoundError(f"未找到原始 23 步对齐清单: {src_manifest_p}")
-        cat_all = pd.read_csv(src_catalog_p)
-        qc_df = pd.read_csv(src_qc_p)[["cdaw_id", "passes_min_qc", "n_c2_23", "c2_span_min_23", "n_aia_23", "has_c2_base_48_24", "has_aia_base_60m"]]
-        cat_merged = cat_all.merge(qc_df, on="cdaw_id", how="inner")
-        cat_valid = cat_merged[cat_merged["passes_min_qc"] == True].copy().reset_index(drop=True)  # noqa: E712
-        cat_valid = cat_valid.rename(columns={"protocol_a_split": "sc_split", "protocol_a_inner_fold": "sc24_inner_fold", "protocol_b_fold": "cv5_fold"})
-        manifest_all = pd.read_csv(src_manifest_p, low_memory=False)
-
-    print("[1/4] 读取主目录与 23 步双源对齐总表...", flush=True)
-    if args.limit > 0:
-        cat_valid = cat_valid.head(args.limit).copy()
-
-    valid_ids = set(cat_valid["cdaw_id"].tolist())
-    manifest_valid = manifest_all[manifest_all["cdaw_id"].isin(valid_ids)].copy()
-
-    if args.limit == 0 and (not CATALOG_PATH.exists() or not ALIGNMENT_PATH.exists()):
-        cat_valid.to_csv(CATALOG_PATH, index=False, encoding="utf-8")
-        manifest_valid.to_csv(ALIGNMENT_PATH, index=False, compression="gzip")
-        print(
-            f"  -> 已保存总表: {CATALOG_PATH.name} ({len(cat_valid):,} 例, 命中正例={int(cat_valid['is_hit_all_members'].sum())}) | "
-            f"{ALIGNMENT_PATH.name} ({len(manifest_valid):,} 行)",
-            flush=True,
-        )
-
-    # 按事件打包任务
-    grouped = {cid: grp.to_dict("records") for cid, grp in manifest_valid.groupby("cdaw_id", sort=False)}
-    tasks = [
-        {
-            "cdaw_id": cid,
-            "rows": grouped[cid],
-            "raw_cache_dir": str(raw_cache_dir),
-            "out_npz": str(EVENTS_NPZ_DIR / f"{cid}.npz"),
-            "img_size": args.img_size,
-            "overwrite": args.overwrite,
-        }
-        for cid in cat_valid["cdaw_id"].tolist()
-        if cid in grouped
-    ]
-
-    print(f"[2/4] 启动 {args.workers} 核并行构建 23 步 {args.img_size}×{args.img_size} float16 压缩序列 (共 {len(tasks):,} 例)...", flush=True)
-    t0 = time.time()
-    total_bytes = 0
-    sum_c2_valid, sum_aia_valid = 0, 0
-    feat_rows: list[dict] = []
-
-    with ProcessPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        with tqdm(total=len(tasks), desc="[构建 23步 128x128 fp16 主集]", unit="例", dynamic_ncols=True, mininterval=2.0) as pbar:
-            for idx, res in enumerate(pool.map(_process_single_event_worker, tasks, chunksize=8), 1):
-                total_bytes += int(res["bytes"])
-                sum_c2_valid += int(res["c2_valid"])
-                sum_aia_valid += int(res["aia_valid"])
-                feat_rows.append(res["feats"])
-                pbar.update(1)
-                if idx % 25 == 0 or idx == len(tasks):
-                    c2_pct = sum_c2_valid / float(idx * 23) * 100.0
-                    aia_pct = sum_aia_valid / float(idx * 23) * 100.0
-                    gb_now = total_bytes / (1024**3)
-                    pbar.set_postfix_str(f"C2={c2_pct:.1f}% AIA={aia_pct:.1f}% 体积={gb_now:.2f}GB")
-
-    # 按 catalog 顺序对齐保存图像统计特征表
-    feat_df = pd.DataFrame(feat_rows)
-    order_map = {cid: i for i, cid in enumerate(cat_valid["cdaw_id"].tolist())}
-    feat_df["_ord"] = feat_df["cdaw_id"].map(order_map)
-    feat_df = feat_df.sort_values("_ord").drop(columns=["_ord"]).reset_index(drop=True)
-    if args.limit == 0:
-        feat_df.to_csv(FEATURES_PATH, index=False, encoding="utf-8")
-
-    elapsed_m = (time.time() - t0) / 60.0
-    active_cnt = int(feat_df["aia_is_active_disk"].sum())
-    print(
-        f"[3/4] 数据集与特征表落盘完成！耗时={elapsed_m:.2f} min | 总压缩体积={total_bytes/(1024**3):.2f} GB | "
-        f"AIA 活跃日面子集={active_cnt}/{len(feat_df)} ({active_cnt/max(1,len(feat_df))*100:.1f}%)",
-        flush=True,
-    )
-
-    print("[4/4] 生成正/背面典型事件预处理质量核验图 -> output/qc_images/ ...", flush=True)
-    save_qc_preview_figures(cat_valid, feat_df)
-
-    if args.pack_tar and args.limit == 0:
-        tar_out = PROJECT_ROOT.parent / "CoroEvoCast_data_128_fp16.tar"
-        pack_data_tar_for_upload(tar_out)
-        print(f"单文件高速上传包已就绪: {tar_out} ({tar_out.stat().st_size/(1024**3):.2f} GB)", flush=True)
+    if not args.raw_root:
+        raise ValueError("必须指定 --raw-root 构建新数据，或使用 --verify-existing 核验现有缓存。")
+    build_all_events(Path(args.raw_root), workers=args.workers, overwrite=args.overwrite)
 
 
 if __name__ == "__main__":

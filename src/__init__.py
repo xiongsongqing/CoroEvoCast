@@ -1,4 +1,2 @@
 # -*- coding: utf-8 -*-
-"""CoroEvoCast: 双源日冕早期动态演化晕状 CME 到地预报系统。"""
-
-__version__ = "1.0.0"
+"""CoroEvoCast_vFinal 太阳物理双源宽角 CME 到达判别与传播时间预测分析工具包。"""

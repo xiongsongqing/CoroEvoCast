@@ -1,0 +1,59 @@
+{
+  "project_name": "cme_dual_evolution_exp",
+  "source_dataset_root_readonly": "./raw_catalog_inputs",
+  "catalog_window": {
+    "start_utc": "2010-08-01T00:00:00Z",
+    "end_utc": "2026-06-27T23:59:59Z",
+    "right_censor_buffer_days": 6,
+    "min_angular_width_deg": 120.0,
+    "exclude_only_c3": true
+  },
+  "rc_matching": {
+    "max_time_diff_minutes": 90.0,
+    "strict_time_diff_minutes": 30.0,
+    "ambiguous_neg_window_days_min": 1.0,
+    "ambiguous_neg_window_days_max": 5.0
+  },
+  "splitting": {
+    "sc25_test_start_utc": "2022-01-01T00:00:00Z",
+    "burst_quiet_gap_days": 4.0,
+    "n_cv_folds": 5,
+    "random_seed": 42
+  },
+  "observation_policy": {
+    "evolution_window_start_min": -24,
+    "evolution_window_end_min": 240,
+    "c2_base_window_start_min": -48,
+    "c2_base_window_end_min": -24,
+    "c2_base_lookback_min": -48,
+    "aia_base_target_min": -60,
+    "aia_base_tolerance_min": 10.0,
+    "aia_match_max_offset_min": 5.0,
+    "aia_independent_on_c2_missing": true,
+    "primary_grid_step_min": 12,
+    "primary_grid_num_steps": 23,
+    "ablation_grid_step_min": 24,
+    "ablation_grid_num_steps": 12,
+    "min_valid_c2_frames": 4,
+    "min_valid_c2_span_min": 60.0,
+    "unify_all_sources_no_old_npz_mix": true
+  },
+  "modeling_and_training_policy": {
+    "add_solar_coord_channels_xyr": true,
+    "spatial_pool_grid": 2,
+    "spatial_norm": "GroupNorm",
+    "temporal_norm": "LayerNorm",
+    "three_stage_temporal_pooling": true,
+    "fusion_primary": "residual_gated_add",
+    "fusion_ablation": "late_concat",
+    "train_aia_dropout_prob": 0.15,
+    "aux_c2_speed_width": true,
+    "aux_aia_order_active_subset": true,
+    "batch_sampling_pos_neg": [8, 24],
+    "ambiguous_neg_loss_weights_grid": [1.0, 0.5, 0.3],
+    "allow_ns_flip": true,
+    "forbid_ew_flip": true,
+    "calibration": ["prior_logit_shift", "temperature_scaling_val_only"],
+    "threshold_criterion_val_only": "max_tss"
+  }
+}

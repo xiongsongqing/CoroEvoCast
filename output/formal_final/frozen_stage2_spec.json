@@ -1,0 +1,152 @@
+{
+  "selected_stage2_scheme": "E_Lean_DBM_Ridge",
+  "selection_domain": "trainval_sc24_internal_5fold_only (zero_sc25_access)",
+  "rationale": "E_Lean_DBM_Ridge outperformed pure frozen classification latents (C_Simple_Ridge) on SC24 internal CV (Iso MAE 11.22 vs 15.22 h), confirming the necessity of outer-corona kinematic/DBM scaling while keeping C_Simple_Ridge in Appendix Table A2.",
+  "sc24_ablation_table": [
+    {
+      "Scheme": "Climatology",
+      "Prim_N": 86,
+      "Prim_MAE_h": 16.602,
+      "Prim_r": -0.293,
+      "Iso_N": 79,
+      "Iso_MAE_h": 16.18,
+      "Iso_r": -0.317,
+      "Fast_lt50h_MAE_h": 27.078,
+      "Mid_50_80h_MAE_h": 8.269,
+      "Slow_gt80h_MAE_h": 27.155,
+      "Fold_MAE_Std_h": 1.246
+    },
+    {
+      "Scheme": "DBM_1D_CatalogV0",
+      "Prim_N": 86,
+      "Prim_MAE_h": 15.368,
+      "Prim_r": 0.653,
+      "Iso_N": 79,
+      "Iso_MAE_h": 15.674,
+      "Iso_r": 0.629,
+      "Fast_lt50h_MAE_h": 7.551,
+      "Mid_50_80h_MAE_h": 13.483,
+      "Slow_gt80h_MAE_h": 23.698,
+      "Fold_MAE_Std_h": 3.589
+    },
+    {
+      "Scheme": "A1_AIA_Stat_12d",
+      "Prim_N": 86,
+      "Prim_MAE_h": 14.679,
+      "Prim_r": 0.471,
+      "Iso_N": 79,
+      "Iso_MAE_h": 14.093,
+      "Iso_r": 0.502,
+      "Fast_lt50h_MAE_h": 16.878,
+      "Mid_50_80h_MAE_h": 10.231,
+      "Slow_gt80h_MAE_h": 22.293,
+      "Fold_MAE_Std_h": 1.405
+    },
+    {
+      "Scheme": "A2_AIA_Stat_13d",
+      "Prim_N": 86,
+      "Prim_MAE_h": 14.671,
+      "Prim_r": 0.483,
+      "Iso_N": 79,
+      "Iso_MAE_h": 14.105,
+      "Iso_r": 0.514,
+      "Fast_lt50h_MAE_h": 16.713,
+      "Mid_50_80h_MAE_h": 10.5,
+      "Slow_gt80h_MAE_h": 21.821,
+      "Fold_MAE_Std_h": 1.286
+    },
+    {
+      "Scheme": "B_Dual_Stat",
+      "Prim_N": 86,
+      "Prim_MAE_h": 15.962,
+      "Prim_r": 0.355,
+      "Iso_N": 79,
+      "Iso_MAE_h": 15.375,
+      "Iso_r": 0.386,
+      "Fast_lt50h_MAE_h": 13.609,
+      "Mid_50_80h_MAE_h": 12.565,
+      "Slow_gt80h_MAE_h": 24.129,
+      "Fold_MAE_Std_h": 1.906
+    },
+    {
+      "Scheme": "C_TimeAvg_Simple_Ridge",
+      "Prim_N": 86,
+      "Prim_MAE_h": 16.192,
+      "Prim_r": 0.405,
+      "Iso_N": 79,
+      "Iso_MAE_h": 15.487,
+      "Iso_r": 0.421,
+      "Fast_lt50h_MAE_h": 19.042,
+      "Mid_50_80h_MAE_h": 14.327,
+      "Slow_gt80h_MAE_h": 18.259,
+      "Fold_MAE_Std_h": 3.313
+    },
+    {
+      "Scheme": "C_Simple_Ridge",
+      "Prim_N": 86,
+      "Prim_MAE_h": 16.143,
+      "Prim_r": 0.402,
+      "Iso_N": 79,
+      "Iso_MAE_h": 15.217,
+      "Iso_r": 0.441,
+      "Fast_lt50h_MAE_h": 16.248,
+      "Mid_50_80h_MAE_h": 14.232,
+      "Slow_gt80h_MAE_h": 19.904,
+      "Fold_MAE_Std_h": 2.444
+    },
+    {
+      "Scheme": "D_CNN_Basic_Geom",
+      "Prim_N": 86,
+      "Prim_MAE_h": 15.418,
+      "Prim_r": 0.437,
+      "Iso_N": 79,
+      "Iso_MAE_h": 14.429,
+      "Iso_r": 0.475,
+      "Fast_lt50h_MAE_h": 12.525,
+      "Mid_50_80h_MAE_h": 14.389,
+      "Slow_gt80h_MAE_h": 19.164,
+      "Fold_MAE_Std_h": 3.161
+    },
+    {
+      "Scheme": "E_Lean_DBM_Ridge",
+      "Prim_N": 86,
+      "Prim_MAE_h": 11.58,
+      "Prim_r": 0.646,
+      "Iso_N": 79,
+      "Iso_MAE_h": 11.222,
+      "Iso_r": 0.643,
+      "Fast_lt50h_MAE_h": 10.25,
+      "Mid_50_80h_MAE_h": 8.79,
+      "Slow_gt80h_MAE_h": 17.937,
+      "Fold_MAE_Std_h": 2.065
+    },
+    {
+      "Scheme": "F_Legacy_DBM_Monotonic",
+      "Prim_N": 86,
+      "Prim_MAE_h": 11.407,
+      "Prim_r": 0.652,
+      "Iso_N": 79,
+      "Iso_MAE_h": 11.022,
+      "Iso_r": 0.652,
+      "Fast_lt50h_MAE_h": 9.944,
+      "Mid_50_80h_MAE_h": 9.1,
+      "Slow_gt80h_MAE_h": 16.876,
+      "Fold_MAE_Std_h": 2.217
+    }
+  ],
+  "regime_gap_decomposition": {
+    "selected_vs_A1_12d_prim": {
+      "n_total": 86.0,
+      "total_mae_gain_a_over_b": 3.09883676058747,
+      "fast_weight": 0.16279069767441862,
+      "fast_mae_diff": 6.627709933689663,
+      "fast_weighted_contrib": 1.0789295240890149,
+      "mid_weight": 0.5581395348837209,
+      "mid_mae_diff": 1.4413885173797596,
+      "mid_weighted_contrib": 0.8044959166770751,
+      "slow_weight": 0.27906976744186046,
+      "slow_mae_diff": 4.355223896026612,
+      "slow_weighted_contrib": 1.21541131982138
+    }
+  }
+}
