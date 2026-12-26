@@ -1,0 +1,35 @@
+{
+  "n_arriving_events": 186,
+  "centroid_vs_cdaw_V0": {
+    "spearman_rho": -0.5241,
+    "p_value": 1.6357693951489713e-14
+  },
+  "centroid_vs_transit_T": {
+    "spearman_rho": 0.3077,
+    "p_value": 1.9320920032459764e-05
+  },
+  "centroid_vs_angular_width": {
+    "spearman_rho": -0.3405,
+    "p_value": 1.9764125524955283e-06
+  },
+  "fast_lt50h_vs_slow_gt80h": {
+    "n_fast": 40,
+    "fast_median_min": 89.99,
+    "n_slow": 41,
+    "slow_median_min": 105.63,
+    "shift_min": 15.64,
+    "mannwhitneyu_p_twosided": 0.0009946493367802365
+  },
+  "full_halo_vs_partial_halo": {
+    "n_full_halo": 108,
+    "full_halo_median_min": 94.0,
+    "n_partial_halo": 78,
+    "partial_halo_median_min": 108.25,
+    "shift_min": 14.25,
+    "mannwhitneyu_p_twosided": 1.786412678043183e-06
+  },
+  "c2_share_vs_min_Dst": {
+    "spearman_rho": -0.235,
+    "p_value": 0.0013208896140295232
+  }
+}

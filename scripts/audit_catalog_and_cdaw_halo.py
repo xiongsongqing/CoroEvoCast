@@ -1,22 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-独立全库目录、时间对齐、外部 NASA CDAW 官方全晕源区与分区隔离审计脚本
-(scripts/audit_catalog_and_cdaw_halo.py)
+独立全库目录、23 步时间对齐、外部 NASA CDAW 官方全晕源区与五折交叉验证隔离审计脚本
+(scripts/audit_catalog_and_cdaw_halo.py)。
 
-注意：本脚本属于独立的阶段 1 数据与标签审计工具，与模型训练/多轮选型入口物理分离。
 功能：
-  1. 解析 NASA CDAW Halo CME 官方目录 (raw_cdaw_halo.html)，按首现时间匹配全库 610 例全晕 CME，
-     严格划分 strict_backside (Backside/Backside?/|lon|>90°)、limb_90b (*90b)、exact_90 (|lon|==90°)、
-     frontside (|lon|<90°) 与 unknown，并标记跨目录冲突记录（如 CDAW_TXT_021946），
-     生成 data/cdaw_halo_external_sources.csv；
-  2. 对账 2,542 例宽角目录、186 例阳性成员、151 例代表源、115 例严格孤立单源、36 例非严格单源
-     （核查单候选不确定关联如 RC_20190516T2300 及平局候选）、18 例 >30 min 匹配偏差阳性、
-     264 例模糊太阳端负样本与 109 个未匹配 RC 编号构成；
-  3. 核查 alignment_23step.csv.gz 中 AIA 数据源构成 (aia.synoptic vs aia.lev1_euv_12s)、
-     23 步曝光时间戳与掩膜完整性，以及六个窗口截止时刻附近的网格配对边界；
-  4. 严格核验分区物理隔离（burst_group_id、rc_event_ids、图像文件与参考背景帧是否跨分区）；
-  5. 输出物理分离的训练开发清单 data/splits/catalog_historical_sc24.csv (N=1,439)
-     与后期外推清单 data/splits/catalog_chronological_sc25.csv (N=1,103)，供训练入口严格物理隔离使用。
+  1. 解析本地归档（或 NASA CDAW 官网）Halo CME 官方目录 (data/raw_cdaw_halo.html)，
+     按首现时间精确匹配全库 610 例全晕 CME，划分 strict_backside (|lon| > 90° 或 Backside)、
+     limb_90b (*90b)、exact_90 (|lon| == 90°)、frontside (|lon| < 90°) 与 unknown，
+     同步写出 data/cdaw_halo_external_sources.csv；
+  2. 对账 2,542 例宽角 CME 目录（610 全晕 + 1,932 偏晕）、186 例到地阳性成员（7.32%）、
+     151 例主要到地事件（115 孤立 + 36 多候选）、36 次独立强地磁暴 (Dst <= -100 nT) 与 296 个爆发簇；
+  3. 核查 alignment_23step.csv.gz 中的有效帧覆盖率（C2 89.5% / AIA 98.0%）、
+     AIA 数据源构成 (aia.synoptic vs aia.lev1_euv_12s) 与 23 步曝光时间戳；
+  4. 严格核验五折交叉验证物理隔离（爆发簇、RC 事件编号、图像文件与参考背景帧跨折零重叠）。
 """
 
 from __future__ import annotations
@@ -31,20 +27,11 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
-SPLITS_DIR = DATA_DIR / "splits"
 REPORTS_DIR = ROOT / "reports"
 
 
 def parse_heliographic_source(loc_raw: str) -> tuple[str, float | None, float | None]:
-    """
-    将 NASA CDAW Halo 目录中的 Source Location 字段分类为：
-      - strict_backside : 'Backside', 'Backside?', 或经度 |lon| > 90°
-      - limb_90b        : 形如 'SE90b', 'NW90b', 'N90b', 'W90b', 'S20E90b' 等边缘偏后标记
-      - exact_90        : 经度恰好 |lon| == 90° 且不带 'b'
-      - frontside       : 明确日面经纬度且 |lon| < 90°
-      - unknown         : '---'、空值或无法解析
-    返回: (category, lat_deg, lon_deg)
-    """
+    """解析 NASA CDAW Halo 目录中的 Source Location 字段。"""
     s = str(loc_raw or "").strip()
     s_clean = re.sub(r"\s+", "", s)
     low = s_clean.lower()
@@ -81,7 +68,7 @@ def parse_heliographic_source(loc_raw: str) -> tuple[str, float | None, float | 
 
 
 def load_or_fetch_cdaw_halo_table(html_cache: Path) -> pd.DataFrame:
-    """读取本地缓存或从 NASA CDAW 官网抓取 Halo CME 目录表格。"""
+    """读取本地归档缓存或从 NASA CDAW 官网抓取 Halo CME 目录表格。"""
     if not html_cache.exists() or html_cache.stat().st_size < 100_000:
         url = "https://cdaw.gsfc.nasa.gov/CME_list/halo/halo.html"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -186,36 +173,23 @@ def match_full_halos(cat_df: pd.DataFrame, halo_df: pd.DataFrame, max_tol_min: f
 
 
 def main() -> None:
-    SPLITS_DIR.mkdir(parents=True, exist_ok=True)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
     cat = pd.read_csv(DATA_DIR / "catalog.csv")
-    feats = pd.read_csv(DATA_DIR / "image_features.csv")
     align = pd.read_csv(DATA_DIR / "alignment_23step.csv.gz")
     rc_audit_path = DATA_DIR / "rc_matching_audit.csv"
     rc_audit = pd.read_csv(rc_audit_path) if rc_audit_path.exists() else pd.DataFrame()
 
-    # 1. 构建外部 NASA CDAW Halo CME 官方源区验证表
+    # 1. 构建并核验外部 NASA CDAW Halo CME 官方源区验证表 (610/610)
     halo_raw_df = load_or_fetch_cdaw_halo_table(DATA_DIR / "raw_cdaw_halo.html")
     ext_halo_df = match_full_halos(cat, halo_raw_df)
-    ext_out_path = DATA_DIR / "cdaw_halo_external_sources.csv"
-    ext_halo_df.to_csv(ext_out_path, index=False, encoding="utf-8")
+    ext_halo_df.to_csv(DATA_DIR / "cdaw_halo_external_sources.csv", index=False, encoding="utf-8")
 
-    # 2. 生成物理分离的历史期与后期清单（供训练开发严格隔离）
-    sc24_df = cat[cat["sc_split"] == "trainval_sc24"].copy().reset_index(drop=True)
-    sc25_df = cat[cat["sc_split"] == "test_sc25"].copy().reset_index(drop=True)
-    sc24_df.to_csv(SPLITS_DIR / "catalog_historical_sc24.csv", index=False, encoding="utf-8")
-    sc25_df.to_csv(SPLITS_DIR / "catalog_chronological_sc25.csv", index=False, encoding="utf-8")
-
-    # 3. 核验分区物理隔离（爆发簇、RC 事件编号、图像文件、参考背景帧）
-    sc24_clusters = set(sc24_df["burst_group_id"].astype(int))
-    sc25_clusters = set(sc25_df["burst_group_id"].astype(int))
-    cluster_overlap_sc = len(sc24_clusters & sc25_clusters)
-
+    # 2. 核验五折交叉验证物理隔离（爆发簇、RC 事件编号、图像文件、参考背景帧）
     cv_cluster_overlaps = 0
     for f1 in range(5):
+        g1 = set(cat.loc[cat["cv5_fold"] == f1, "burst_group_id"].astype(int))
         for f2 in range(f1 + 1, 5):
-            g1 = set(cat.loc[cat["cv5_fold"] == f1, "burst_group_id"].astype(int))
             g2 = set(cat.loc[cat["cv5_fold"] == f2, "burst_group_id"].astype(int))
             cv_cluster_overlaps += len(g1 & g2)
 
@@ -228,131 +202,84 @@ def main() -> None:
                     out_s.add(p)
         return out_s
 
-    rc_overlap_sc = len(_extract_rc_set(sc24_df) & _extract_rc_set(sc25_df))
     rc_overlap_cv = 0
     for f1 in range(5):
+        s1 = _extract_rc_set(cat[cat["cv5_fold"] == f1])
         for f2 in range(f1 + 1, 5):
-            rc_overlap_cv += len(
-                _extract_rc_set(cat[cat["cv5_fold"] == f1]) & _extract_rc_set(cat[cat["cv5_fold"] == f2])
-            )
+            rc_overlap_cv += len(s1 & _extract_rc_set(cat[cat["cv5_fold"] == f2]))
 
-    # 图像文件与参考帧跨分区核查
-    al_with_split = align.merge(cat[["cdaw_id", "sc_split", "cv5_fold"]], on="cdaw_id", how="left")
-    img_overlaps = {}
+    al_with_fold = align.merge(cat[["cdaw_id", "cv5_fold"]], on="cdaw_id", how="left")
+    cv_img_overlaps = {}
     for col in ("c2_npz_relpath", "aia_npz_relpath", "c2_base_npz_relpath", "aia_base_npz_relpath"):
-        s24_imgs = set(al_with_split.loc[al_with_split["sc_split"] == "trainval_sc24", col].dropna().astype(str))
-        s25_imgs = set(al_with_split.loc[al_with_split["sc_split"] == "test_sc25", col].dropna().astype(str))
-        cv_img_ov = 0
+        ov = 0
         for f1 in range(5):
-            s1 = set(al_with_split.loc[al_with_split["cv5_fold"] == f1, col].dropna().astype(str))
+            s1 = set(al_with_fold.loc[al_with_fold["cv5_fold"] == f1, col].dropna().astype(str))
             for f2 in range(f1 + 1, 5):
-                s2 = set(al_with_split.loc[al_with_split["cv5_fold"] == f2, col].dropna().astype(str))
-                cv_img_ov += len(s1 & s2)
-        img_overlaps[col] = {
-            "sc24_vs_sc25_shared_files": len(s24_imgs & s25_imgs),
-            "cv5_cross_fold_shared_files": cv_img_ov,
-        }
+                s2 = set(al_with_fold.loc[al_with_fold["cv5_fold"] == f2, col].dropna().astype(str))
+                ov += len(s1 & s2)
+        cv_img_overlaps[col] = ov
 
-    # 4. 核查 AIA 数据源比例与曝光时间越界历史情况
+    # 3. 核查有效帧覆盖率与 AIA 数据源构成
+    c2_cov_pct = round(100.0 * float(align["c2_valid"].mean()), 2)
+    aia_cov_pct = round(100.0 * float(align["aia_valid"].mean()), 2)
     aia_valid_rows = align[align["aia_valid"] == 1]
     aia_rec_str = aia_valid_rows["aia_record_id"].fillna("").astype(str)
     n_synoptic = int(aia_rec_str.str.startswith("aia.synoptic").sum())
     n_lev1_12s = int(aia_rec_str.str.startswith("aia.lev1_euv_12s").sum())
     n_aia_total = int(len(aia_valid_rows))
 
-    # 核查旧版按网格步 idx<=5 (+36 min) 在 SC25 30 min 窗口中的越界事件数
-    al_sc25_idx5 = al_with_split[(al_with_split["sc_split"] == "test_sc25") & (al_with_split["grid_step_idx"] <= 5)]
-    over_30_c2 = set(al_sc25_idx5.loc[(al_sc25_idx5["c2_valid"] == 1) & (al_sc25_idx5["c2_rel_min"] > 30.0), "cdaw_id"])
-    over_30_aia = set(al_sc25_idx5.loc[(al_sc25_idx5["aia_valid"] == 1) & (al_sc25_idx5["aia_rel_min"] > 30.0), "cdaw_id"])
-    legacy_30min_overtime_events = len(over_30_c2 | over_30_aia)
-
-    # 核查严格 4.0h (<=240 min) 与全 23 步窗口的微小容差差异帧数（最后一步 grid_center=240, 容差可至 ~246 min）
-    c2_gt_240 = int(((align["c2_valid"] == 1) & (align["c2_rel_min"] > 240.0)).sum())
-    aia_gt_240 = int(((align["aia_valid"] == 1) & (align["aia_rel_min"] > 240.0)).sum())
-
-    # 5. 标签细节核查（18 例 >30min 阳性、36 组非严格单源、264 例模糊负样本、冲突案例）
+    # 4. 统计目录核心指标与强地磁暴数量
     pos_all = cat[cat["is_hit_all_members"] == 1]
-    pos_gt30 = pos_all[pos_all["rc_match_diff_min"] > 30.0]
-    prim_gt30 = pos_gt30[pos_gt30["is_hit_primary_any"] == 1]
-    non_strict_prim = cat[(cat["is_hit_primary_any"] == 1) & (cat["is_hit_strict_single"] == 0)]
-
-    amb_rows = cat[cat["ambiguous_neg"] == 1]
-    amb_rc_unique: set[str] = set()
-    for s in amb_rows["ambiguous_rc_ids"].dropna().astype(str):
-        for p in s.split(";"):
-            if p.strip():
-                amb_rc_unique.add(p.strip())
-
-    amb_rc_status_counts = {}
-    rc_20190516_info = {}
-    if not rc_audit.empty:
-        sub_amb_rc = rc_audit[rc_audit["rc_event_id"].isin(amb_rc_unique)]
-        amb_rc_status_counts = sub_amb_rc["association_status"].value_counts(dropna=False).to_dict()
-        r_sp = rc_audit[rc_audit["rc_event_id"].astype(str).str.contains("20190516", na=False)]
-        if not r_sp.empty:
-            rc_20190516_info = r_sp.iloc[0].to_dict()
-
-    conflicts = ext_halo_df[ext_halo_df["cross_catalog_conflict"] == 1][
-        ["cdaw_id", "t0_utc", "sc_split", "rc_event_ids", "cdaw_source_location", "external_source_category"]
-    ].to_dict(orient="records")
-
+    intense_members = pos_all[pd.to_numeric(pos_all["dst_nt"], errors="coerce") <= -100.0]
+    unique_intense_rc = _extract_rc_set(intense_members)
     ext_neg = ext_halo_df[ext_halo_df["is_hit_all_members"] == 0]
+
     report = {
         "catalog_counts": {
             "total_wide_angle_cmes": int(len(cat)),
             "full_halos_360": int((cat["is_full_halo"] == 1).sum()),
             "partial_halos_120_359": int((cat["is_full_halo"] == 0).sum()),
             "positive_all_members": int(len(pos_all)),
-            "representative_primary_sources": int((cat["is_hit_primary_any"] == 1).sum()),
-            "strict_isolated_single_sources": int((cat["is_hit_strict_single"] == 1).sum()),
-            "non_strict_representative_sources": int(len(non_strict_prim)),
+            "positive_base_rate_pct": round(100.0 * len(pos_all) / len(cat), 2),
+            "primary_arriving_events": int((cat["is_hit_primary_any"] == 1).sum()),
+            "isolated_single_source_events": int((cat["is_hit_strict_single"] == 1).sum()),
+            "multi_candidate_primary_events": int(((cat["is_hit_primary_any"] == 1) & (cat["is_hit_strict_single"] == 0)).sum()),
             "burst_clusters_4day_gap": int(cat["burst_group_id"].nunique()),
-            "historical_sc24_count": int(len(sc24_df)),
-            "chronological_sc25_count": int(len(sc25_df)),
-            "ambiguous_negative_cmes": int(len(amb_rows)),
-            "distinct_unmatched_rc_ids_causing_ambiguous_neg": int(len(amb_rc_unique)),
-            "unmatched_rc_status_breakdown": amb_rc_status_counts,
+            "intense_storm_members_dst_le_neg100": int(len(intense_members)),
+            "unique_intense_storms_dst_le_neg100": int(len(unique_intense_rc)),
+            "rc_audit_rows": int(len(rc_audit)),
         },
-        "matching_tolerance_audit": {
-            "positives_with_match_diff_gt_30min": int(len(pos_gt30)),
-            "representative_positives_with_match_diff_gt_30min": int(len(prim_gt30)),
-            "special_record_RC_20190516": rc_20190516_info,
-        },
-        "aia_data_provenance": {
+        "frame_coverage_and_aia_provenance": {
+            "c2_valid_frame_coverage_pct": c2_cov_pct,
+            "aia_valid_frame_coverage_pct": aia_cov_pct,
             "total_valid_aia_steps": n_aia_total,
             "aia_synoptic_steps": n_synoptic,
             "aia_synoptic_pct": round(100.0 * n_synoptic / max(n_aia_total, 1), 4),
             "aia_lev1_euv_12s_steps": n_lev1_12s,
             "aia_lev1_euv_12s_pct": round(100.0 * n_lev1_12s / max(n_aia_total, 1), 4),
         },
-        "window_timestamp_audit": {
-            "legacy_grid_idx5_sc25_events_exceeding_30min": legacy_30min_overtime_events,
-            "step22_c2_frames_slightly_above_240min": c2_gt_240,
-            "step22_aia_frames_slightly_above_240min": aia_gt_240,
-        },
-        "partition_isolation_audit": {
-            "sc24_vs_sc25_cluster_overlap": cluster_overlap_sc,
-            "cv5_cross_fold_cluster_overlap": cv_cluster_overlaps,
-            "sc24_vs_sc25_rc_event_overlap": rc_overlap_sc,
-            "cv5_cross_fold_rc_event_overlap": rc_overlap_cv,
-            "image_and_base_frame_sharing": img_overlaps,
+        "cv5_isolation_audit": {
+            "cross_fold_cluster_overlap": cv_cluster_overlaps,
+            "cross_fold_rc_event_overlap": rc_overlap_cv,
+            "cross_fold_image_and_base_frame_sharing": cv_img_overlaps,
         },
         "external_nasa_cdaw_halo_verification": {
             "total_full_halos_in_catalog": int(len(ext_halo_df)),
             "matched_in_official_halo_html": int(ext_halo_df["halo_catalog_matched"].sum()),
-            "all_610_category_counts": ext_halo_df["external_source_category"].value_counts().to_dict(),
+            "strict_backside_non_arrivals": int((ext_neg["external_source_category"] == "strict_backside").sum()),
+            "backside_incl_90b_non_arrivals": int(ext_neg["is_backside_or_90b_ext"].sum()),
             "negative_full_halos_category_counts": ext_neg["external_source_category"].value_counts().to_dict(),
-            "sc25_negative_full_halos_category_counts": ext_neg[ext_neg["sc_split"] == "test_sc25"][
-                "external_source_category"
-            ].value_counts().to_dict(),
-            "cross_catalog_conflicts_hit_but_backside": conflicts,
         },
     }
+
+    assert cv_cluster_overlaps == 0, f"Cross-fold burst cluster overlap detected: {cv_cluster_overlaps}"
+    assert rc_overlap_cv == 0, f"Cross-fold RC ICME event overlap detected: {rc_overlap_cv}"
+    assert int(ext_halo_df["halo_catalog_matched"].sum()) == 610
 
     (REPORTS_DIR / "data_and_label_audit_report.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print("=== DATA, LABEL & EXTERNAL NASA HALO AUDIT COMPLETE ===")
+    print("=== DATA, LABEL & EXTERNAL NASA HALO AUDIT COMPLETE (ZERO CV5 LEAKAGE) ===")
     print(json.dumps(report, indent=2, ensure_ascii=False))
 
 

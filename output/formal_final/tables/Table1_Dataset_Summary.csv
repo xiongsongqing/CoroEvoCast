@@ -1,4 +1,10 @@
-Dataset Partition,Wide-Angle CMEs (>=120 deg),Full / Partial Halos,NASA Backside Neg. Halos (incl. 90b),Eruption Clusters (4-d Gap),All Hit Members,Primary / Isolated Drivers,Dst <= -100 nT (CMEs / Unique RC),"Transit Time Mean±SD (Med [IQR], h)"
-Historical Period (2010-08 – 2021-12),"1,439","329 / 1,110",154 (175),208,92 (6.4%),86 / 79,22 / 20,"70.4 ± 20.2 (66.7 [54.6, 83.9])"
-Chronological Test (2022-01 – 2026-06),"1,103",281 / 822,68 (139),88,94 (8.5%),65 / 36,33 / 16,"64.3 ± 18.6 (62.5 [52.3, 77.4])"
-Full 16-Yr Catalog (2010-08 – 2026-06),"2,542","610 / 1,932",222 (314),296,186 (7.3%),151 / 115,55 / 36,"67.8 ± 19.7 (65.7 [53.1, 79.1])"
+Dataset_Statistic,Full_Halo_360,Partial_Halo_120_359,Total_Dataset
+Wide-angle CMEs,610,"1,932","2,542"
+CDAW strict backside halos (incl. 90b),222 (314),--,222 (314)
+Earth-arriving member CMEs (base rate),108 (17.7%),78 (4.0%),186 (7.32%)
+Primary arriving events (isolated / multi),87 (68 / 19),64 (47 / 17),151 (115 / 36)
+"Primary transit time mean ± SD (median, h)",62.0 ± 20.3 (60.6),75.6 ± 16.0 (75.5),67.8 ± 19.7 (65.7)
+Isolated transit time mean ± SD (h),62.08 ± 18.24,77.16 ± 15.37,68.24 ± 18.61
+Primary linear initial speed (km s^-1),922.1 ± 435.7,521.2 ± 243.6,752.2 ± 416.3
+"Intense storms (Dst <= -100 nT, member / unique)",37 / 28,18 / 15,55 / 36
+Valid frame coverage (C2 / AIA),89.5% / 98.3%,89.5% / 97.9%,89.5% / 98.0%

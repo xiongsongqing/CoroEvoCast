@@ -1,0 +1,18 @@
+{
+  "protocol": "Out-of-Fold Full-Cycle 5-Fold CV (each positive attributed strictly by its outer test-fold checkpoint)",
+  "n_positive_events": 186,
+  "n_folds_verified": 5,
+  "m_integration_steps": 20,
+  "baseline": "zero_quiet_corona_tensor (X' = 0)",
+  "stage1_aia_share_pct": 92.83,
+  "stage1_c2_share_pct": 7.17,
+  "stage2_c2_share_pct": 33.43,
+  "stage2_aia_share_pct": 66.57,
+  "stage2_c2_peak_minutes_from_t0": 48,
+  "stage2_c2_peak_dual_pct": 4.44,
+  "stage2_c2_peak_self_pct": 13.3,
+  "completeness_stage1_median_abs_residual": 0.02102,
+  "completeness_stage1_median_rel_err_pct": 1.324,
+  "completeness_stage2_median_abs_residual": 0.00179,
+  "completeness_stage2_median_rel_err_pct": 1.754
+}
