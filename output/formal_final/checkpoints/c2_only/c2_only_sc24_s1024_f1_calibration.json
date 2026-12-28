@@ -1,0 +1,9 @@
+{
+  "real_prior": 0.06429191678762436,
+  "batch_prior": 0.25,
+  "prior_logit_shift": -1.5792573498380322,
+  "temperature": 0.9533894155097159,
+  "delta_b": 0.0,
+  "val_threshold": 0.17599065131451716,
+  "val_best_tss": 0.26296296296296295
+}

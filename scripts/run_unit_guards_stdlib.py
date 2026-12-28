@@ -58,7 +58,7 @@ def main() -> None:
     try:
         import pytest as real_pytest  # noqa: F401
         import subprocess
-        rc = subprocess.call([sys.executable, "-m", "pytest", "tests/test_vfinal_guards.py", "-q"], cwd=str(PROJECT_ROOT))
+        rc = subprocess.call([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "tests/test_vfinal_guards.py", "-q"], cwd=str(PROJECT_ROOT))
         raise SystemExit(rc)
     except ImportError:
         sys.modules["pytest"] = _MiniPytestShim()  # type: ignore[assignment]

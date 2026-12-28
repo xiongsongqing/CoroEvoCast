@@ -1,0 +1,247 @@
+{
+  "offline_handcrafted_feature_baselines_cv5": {
+    "logistic_regression_C1.0": {
+      "PR_AUC": 0.349,
+      "ROC_AUC": 0.843
+    },
+    "logistic_regression_C0.1": {
+      "PR_AUC": 0.354,
+      "ROC_AUC": 0.848
+    },
+    "gradient_boosting_max_depth3": {
+      "PR_AUC": 0.372,
+      "ROC_AUC": 0.856
+    }
+  },
+  "simple_transit_baselines_cv5": {
+    "infold_mean_climatology": {
+      "isolated_MAE_h": 14.7,
+      "representative_MAE_h": 15.77
+    },
+    "fixed_param_1D_DBM_catalog_V0": {
+      "isolated_MAE_h": 14.95,
+      "representative_MAE_h": 15.3
+    },
+    "infold_catalog_V0_ridge_regression": {
+      "isolated_MAE_h": 10.66,
+      "representative_MAE_h": 11.17
+    }
+  },
+  "architecture_depatchwork_diagnostics_oof_cv5": {
+    "pure_64d_neural_encoders_projected_to_1D_DBM_zero_handcrafted_stats": {
+      "Joint_isolated_MAE_h": 11.0,
+      "Joint_representative_MAE_h": 12.12,
+      "C2_Only_isolated_MAE_h": 12.21,
+      "AIA_Only_isolated_MAE_h": 13.01,
+      "Time_Averaged_isolated_MAE_h": 11.82,
+      "note": "Proves pure 64-D neural encoders alone capture the primary kinematic signal once projected onto 1D DBM (eliminating p>N 128-D overfitting of 16.85 h); online physical descriptors refine Joint from 11.00 h to 10.57 h."
+    },
+    "stage1_pure_gated_fusion_without_0.5_disk_shortcut": {
+      "Joint_pure_gated_PR_AUC": 0.398,
+      "Joint_default_0.5_fusion_PR_AUC": 0.426,
+      "AIA_Only_PR_AUC": 0.354
+    }
+  },
+  "window_and_cross_window_checks_cv5": {
+    "cutoff_0.5h_strict_backside_FA": {
+      "n_common_strict_backside": 221,
+      "C2_Only": "17.2% (38/221)",
+      "AIA_Only": "0.9% (2/221)",
+      "Joint_AIA_C2": "2.3% (5/221)"
+    },
+    "cross_window_1.5h_Joint_vs_4.0h_AIA_PR_AUC": {
+      "n_common": 2527,
+      "Joint_1.5h_PR_AUC": 0.402,
+      "AIA_4.0h_PR_AUC": 0.356,
+      "point_diff": 0.046,
+      "cluster_boot_ci95": [
+        -0.009,
+        0.095
+      ],
+      "p_twosided": 0.1016
+    },
+    "cross_window_2.0h_Joint_vs_4.0h_single_source_isolated_MAE": {
+      "n_isolated": 115,
+      "Joint_2.0h_MAE_h": 10.99,
+      "vs_4.0h_AIA_11.29h": {
+        "diff_h": 0.3,
+        "ci95_h": [
+          -0.67,
+          1.23
+        ],
+        "p_twosided": 0.552
+      },
+      "vs_4.0h_C2_12.02h": {
+        "diff_h": 1.03,
+        "ci95_h": [
+          -0.25,
+          2.23
+        ],
+        "p_twosided": 0.111
+      }
+    }
+  },
+  "attribution_stability_and_kinematic_subsets": {
+    "stage2_c2_ig_share_by_outer_fold_pct": {
+      "fold_0": 44.63,
+      "fold_1": 46.76,
+      "fold_2": 47.09,
+      "fold_3": 12.03,
+      "fold_4": 30.96
+    },
+    "stage2_c2_ig_share_fold_median_pct": 44.63,
+    "stage2_c2_ig_share_overall_186_pct": 33.4,
+    "t_C2_IG_vs_V0_subsets": {
+      "all_186_members": {
+        "n_events": 186,
+        "n_clusters": 86,
+        "spearman_rho": -0.524,
+        "p_value": 1.6357693951489713e-14,
+        "cluster_boot_ci95": [
+          -0.632,
+          -0.423
+        ]
+      },
+      "unique_151_representative": {
+        "n_events": 151,
+        "n_clusters": 86,
+        "spearman_rho": -0.555,
+        "p_value": 1.499101422631739e-13,
+        "cluster_boot_ci95": [
+          -0.652,
+          -0.436
+        ]
+      },
+      "isolated_115_single_source": {
+        "n_events": 115,
+        "n_clusters": 72,
+        "spearman_rho": -0.596,
+        "p_value": 2.1583044470464643e-12,
+        "cluster_boot_ci95": [
+          -0.686,
+          -0.475
+        ]
+      }
+    },
+    "fig6c_star_blooming_mask_check": {
+      "cdaw_id": "CDAW_TXT_035135",
+      "raw_prob": 0.3471,
+      "masked_prob": 0.349,
+      "delta_prob": 0.0019,
+      "raw_transit_h": 79.84,
+      "masked_transit_h": 78.72,
+      "delta_transit_h": -1.11,
+      "observed_transit_h": 78.5
+    }
+  },
+  "intense_storms_audit_Dst_le_minus100nT": {
+    "total_unique_storms": 36,
+    "detected_unique_storms": 26,
+    "missed_unique_storms": 10,
+    "missed_storm_details": [
+      {
+        "rc_event_id": "RC_20110926T2000",
+        "best_member_cdaw_id": "CDAW_TXT_020330",
+        "v0_kms": 1915.0,
+        "width_deg": 360.0,
+        "cv_prob": 0.0379,
+        "fold_threshold": 0.1529
+      },
+      {
+        "rc_event_id": "RC_20111024T2200",
+        "best_member_cdaw_id": "CDAW_TXT_020521",
+        "v0_kms": 593.0,
+        "width_deg": 360.0,
+        "cv_prob": 0.1029,
+        "fold_threshold": 0.2759
+      },
+      {
+        "rc_event_id": "RC_20121008T1800",
+        "best_member_cdaw_id": "CDAW_TXT_022593",
+        "v0_kms": 612.0,
+        "width_deg": 284.0,
+        "cv_prob": 0.024,
+        "fold_threshold": 0.1529
+      },
+      {
+        "rc_event_id": "RC_20130628T0200",
+        "best_member_cdaw_id": "CDAW_TXT_024313",
+        "v0_kms": 174.0,
+        "width_deg": 174.0,
+        "cv_prob": 0.0611,
+        "fold_threshold": 0.129
+      },
+      {
+        "rc_event_id": "RC_20150107T0700",
+        "best_member_cdaw_id": "CDAW_TXT_027952",
+        "v0_kms": 163.0,
+        "width_deg": 153.0,
+        "cv_prob": 0.0696,
+        "fold_threshold": 0.207
+      },
+      {
+        "rc_event_id": "RC_20160119T1000",
+        "best_member_cdaw_id": "CDAW_TXT_030081",
+        "v0_kms": 191.0,
+        "width_deg": 360.0,
+        "cv_prob": 0.1994,
+        "fold_threshold": 0.207
+      },
+      {
+        "rc_event_id": "RC_20170527T2200",
+        "best_member_cdaw_id": "CDAW_TXT_031709",
+        "v0_kms": 259.0,
+        "width_deg": 243.0,
+        "cv_prob": 0.2463,
+        "fold_threshold": 0.2759
+      },
+      {
+        "rc_event_id": "RC_20180825T1200",
+        "best_member_cdaw_id": "CDAW_TXT_032500",
+        "v0_kms": 126.0,
+        "width_deg": 120.0,
+        "cv_prob": 0.0249,
+        "fold_threshold": 0.129
+      },
+      {
+        "rc_event_id": "RC_20240628T1700",
+        "best_member_cdaw_id": "CDAW_TXT_039268",
+        "v0_kms": 445.0,
+        "width_deg": 154.0,
+        "cv_prob": 0.0131,
+        "fold_threshold": 0.207
+      },
+      {
+        "rc_event_id": "RC_20250101T1000",
+        "best_member_cdaw_id": "CDAW_TXT_040356",
+        "v0_kms": 764.0,
+        "width_deg": 360.0,
+        "cv_prob": 0.0729,
+        "fold_threshold": 0.2759
+      }
+    ]
+  },
+  "chronological_forward_2010_2021_to_2022_2026_paired_bootstrap_PR_AUC": {
+    "Joint_vs_C2-Only": {
+      "point_diff": 0.3294,
+      "boot_mean": 0.3302,
+      "ci95_low": 0.2512,
+      "ci95_high": 0.4145,
+      "p_twosided": 0.0
+    },
+    "Joint_vs_AIA-Only": {
+      "point_diff": 0.0487,
+      "boot_mean": 0.0461,
+      "ci95_low": -0.005,
+      "ci95_high": 0.1004,
+      "p_twosided": 0.077
+    },
+    "Joint_vs_Time-Averaged": {
+      "point_diff": -0.0175,
+      "boot_mean": -0.0173,
+      "ci95_low": -0.0568,
+      "ci95_high": 0.0202,
+      "p_twosided": 0.346
+    }
+  }
+}

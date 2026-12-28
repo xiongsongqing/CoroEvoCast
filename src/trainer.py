@@ -10,7 +10,7 @@
        train_event_ids.csv、val_event_ids.csv、feature_schema.json、training_config.json、
        encoder.pt 与 calibration.json，绝不顺带计算正式后期测试集分数！
   2. evaluate_chronological_sc25_once() [阶段 2C，配置冻结后唯一前向评测]：
-     - 加载已冻结的 20 个历史期编码器 + frozen_stage2_spec.json + 历史期验证集成阈值；
+     - 加载已冻结的 20 个历史期编码器与历史期验证集成阈值；
      - 产出 SC25 (N = 1,103) 逐事件与逐种子正式预测。
   3. train_and_eval_full_cv5() [阶段 2D，全周期 296 爆发簇五折交叉验证]：
      - 训练另 20 个全周期编码器（每折 3 折训练、1 折验证、1 折外层测试）；
@@ -53,7 +53,7 @@ from src.config import (
 from src.dataset import BalancedBatchSampler, CMESequenceDataset, FastGPUBatchLoader
 from src.metrics import compute_core_metrics, evaluate_comprehensive_forecast, evaluate_transit_and_two_stage_forecast
 from src.model import CoroEvoCast, OnlineTransitHead
-from src.stage2_selection import fit_infold_log_ridge, solve_dbm_hours_np
+from src.kinematics import fit_infold_log_ridge, solve_dbm_hours_np
 
 BATCH_PRIOR: float = BATCH_POS / float(BATCH_POS + BATCH_NEG)
 
@@ -1837,7 +1837,7 @@ def train_and_eval_full_cv5(
     fold_rows = [r[0] for r in results]
     chunks = [r[1] for r in results]
 
-    pd.DataFrame(fold_rows).to_csv(run_dirs.tables / f"_folds_{spec.exp_name}_cv5.csv", index=False, encoding="utf-8")
+    pd.DataFrame(fold_rows).to_csv(run_dirs.logs / f"folds_{spec.exp_name}_cv5.csv", index=False, encoding="utf-8")
     cv_merged = full_catalog_df.merge(pd.concat(chunks, ignore_index=True), on="cdaw_id", how="inner")
     cv_merged.to_csv(pred_cv_csv, index=False, encoding="utf-8")
 

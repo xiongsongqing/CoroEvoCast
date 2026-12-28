@@ -1,0 +1,5 @@
+Configuration,Test_N,Arriving_Members,ROC_AUC,PR_AUC,Brier,BSS,Backside_Halo_FA_Pct,Backside_Halo_FA_Count,Isolated_N,Isolated_MAE_h,Representative_N,Representative_MAE_h
+C2-Only,1103,94,0.661,0.179,0.0754,0.033,29.4,20/68,36,10.66,65,12.96
+AIA-Only,1103,94,0.874,0.46,0.0617,0.208,7.4,5/68,36,10.24,65,11.66
+Time-Averaged,1103,94,0.873,0.526,0.0608,0.22,5.9,4/68,36,10.23,65,12.59
+Joint AIA+C2,1103,94,0.875,0.509,0.0604,0.225,10.3,7/68,36,10.33,65,12.24

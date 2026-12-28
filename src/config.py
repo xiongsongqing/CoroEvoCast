@@ -1,15 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-全局路径、23 步 12 分钟时间网格与模块化可开关实验配置 (src/config.py)。
-
-设计原则：
-  1. 按 run_id 严格隔离每次运行输出（如 smoke_local / ab_sc24 / formal_final），
-     杜绝冒烟或先导测试结果混入正式论文图表；
-  2. 将所有“先试后定”策略项（第一阶段辅助头/统计特征开关、验证阈值准则、
-     第二阶段 A-F 回归方案、严格曝光截断填充策略）统一参数化，
-     支持在 2010-2021 历史期内部 5 折上公平 A/B 实测择优；
-  3. 自动兼容本机 Windows 与远程 Linux GPU 服务器的只读 events_npz 共享挂载路径，
-     严禁硬编码任何账户凭据或历史实验结果数值。
+Global paths, 23-step 12-minute temporal grid, and controlled ablation configuration (src/config.py).
 """
 
 from __future__ import annotations
@@ -34,7 +25,6 @@ RC_AUDIT_PATH = DATA_DIR / "rc_matching_audit.csv"
 EXT_HALO_PATH = DATA_DIR / "cdaw_halo_external_sources.csv"
 
 FROZEN_TRAINING_CONFIG_PATH = CONFIGS_DIR / "frozen_training_config.json"
-FROZEN_STAGE2_SPEC_PATH = CONFIGS_DIR / "frozen_stage2_spec.json"
 
 
 def resolve_events_npz_dir() -> Path:
@@ -108,7 +98,6 @@ def get_run_dirs(run_id: str = "formal_final", create: bool = True) -> RunDirect
             rd.tables,
             rd.logs,
             CONFIGS_DIR,
-            REPORTS_DIR,
         ):
             p.mkdir(parents=True, exist_ok=True)
     return rd
@@ -117,20 +106,11 @@ def get_run_dirs(run_id: str = "formal_final", create: bool = True) -> RunDirect
 @dataclass
 class ExperimentSpec:
     """
-    受控实验与模块化 A/B 测试规格定义。
-
-    四组正式对照：
+    Controlled ablation configuration across the four model variants:
       - joint_aia_c2  : modality='dual',     temporal_arch='causal_tcn'
       - c2_only       : modality='c2_only',  temporal_arch='causal_tcn'
       - aia_only      : modality='aia_only', temporal_arch='causal_tcn'
       - time_averaged : modality='dual',     temporal_arch='mean_pool'
-
-    可开关测试项（仅在 2010-2021 历史期内部验证集实测择优）：
-      - use_stage1_handcrafted_8d : 是否在第一阶段融合头中保留 8 维排列不变图像摘要
-      - aia_aux_mode              : 'none' | 'unordered_disk_amp' (4组公平共用无序幅度监督) | 'legacy_order'
-      - threshold_mode            : 'discrete_tss_hss' | 'smooth_prior_reg'
-      - stage2_mode               : 'C_simple_ridge' | 'D_cnn_basic_geom' | 'E_lean_dbm_ridge' | 'F_legacy_dbm_monotonic'
-      - window_cutoff_pad         : 'causal_zoh' | 'zero_mask'
     """
 
     exp_name: str = "joint_aia_c2"

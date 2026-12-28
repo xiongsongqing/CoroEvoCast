@@ -234,12 +234,12 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
     mae_i = float(np.mean(np.abs(t_prd_i - t_obs_i)))
     r_i = float(np.corrcoef(t_prd_i, t_obs_i)[0, 1])
     ax_sc.scatter(t_obs_i, t_prd_i, s=36, color=PAL["joint"], edgecolors=PAL["ink"], lw=0.55, alpha=0.88, zorder=5,
-                  label=f"Isolated Events ($n={len(t_obs_i)}$, MAE={mae_i:.2f} h, $r={r_i:.2f}$)")
+                  label=f"Isolated Events ($n={len(t_obs_i)}$, MAE={mae_i:.2f} h, $r={r_i:.3f}$)")
     t_obs_m = prim_cv.loc[mul_m, "transit_hours_arrival"].to_numpy(dtype=np.float64)
     t_prd_m = prim_cv.loc[mul_m, "cv_transit_hours"].to_numpy(dtype=np.float64)
     mae_all = float(np.mean(np.abs(prim_cv["cv_transit_hours"] - prim_cv["transit_hours_arrival"])))
     ax_sc.scatter(t_obs_m, t_prd_m, s=34, marker="^", color="white", edgecolors=PAL["aia"], lw=1.15, alpha=0.9, zorder=4,
-                  label=f"Multi-Candidate ($n={len(t_obs_m)}$; All $n={len(prim_cv)}$ MAE={mae_all:.2f} h)")
+                  label=f"Multi-Candidate ($n={len(t_obs_m)}$; Rep. $n={len(prim_cv)}$ MAE={mae_all:.2f} h)")
     res_cv_i = t_prd_i - t_obs_i
     ax_in = ax_sc.inset_axes([0.55, 0.09, 0.41, 0.30])
     style_apj_ax(ax_in, grid_axis="none", minor_x=False, minor_y=False)
@@ -248,9 +248,9 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
     ax_in.plot(xs, ys, color=PAL["joint"], lw=1.4); ax_in.fill_between(xs, 0, ys, color=PAL["joint"], alpha=0.22)
     ax_in.axvline(0.0, color=PAL["ink"], ls=":", lw=0.85)
     ax_in.axvline(float(np.mean(res_cv_i)), color=PAL["joint_dark"], ls="--", lw=1.0)
-    ax_in.text(0.50, 1.05, f"Mean Bias: {np.mean(res_cv_i):+.2f} h ($n={len(res_cv_i)}$)",
-               transform=ax_in.transAxes, ha="center", va="bottom", fontsize=6.8, color=PAL["ink"],
-               bbox={"facecolor": "white", "alpha": 0.92, "edgecolor": "none", "pad": 1.1})
+    ax_in.text(0.50, 1.08, f"Mean Bias: {np.mean(res_cv_i):+.2f} h ($n={len(res_cv_i)}$)",
+               transform=ax_in.transAxes, ha="center", va="bottom", fontsize=6.75, color=PAL["ink"],
+               bbox={"facecolor": "white", "alpha": 0.98, "edgecolor": "none", "pad": 1.6}, zorder=10)
     ax_in.set_xlabel("$\\hat{T}-T$ (h)", fontsize=6.7, labelpad=1.5); ax_in.set_yticks([]); ax_in.tick_params(labelsize=6.5)
     ax_sc.set_xlim(15, 125); ax_sc.set_ylim(15, 125)
     ax_sc.set_xlabel("Actual 1 AU Transit Time $T$ (h)")
@@ -269,7 +269,7 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
     for c_lbl, err_arr, col, ls, lw in [
         ("Detected Isolated Hits", np.abs(t_all_pred[trig_iso_m] - t_all_true[trig_iso_m]), PAL["teal"], "-", 2.1),
         ("Isolated Events", np.abs(t_all_pred[iso_m_all] - t_all_true[iso_m_all]), PAL["joint"], "--", 2.0),
-        ("All Primary Events", np.abs(t_all_pred[prim_m_all] - t_all_true[prim_m_all]), PAL["aia"], "-.", 1.7),
+        ("Representative Events", np.abs(t_all_pred[prim_m_all] - t_all_true[prim_m_all]), PAL["aia"], "-.", 1.7),
         ("1D DBM (Isolated)", np.abs(dbm_cv[iso_m_all] - t_all_true[iso_m_all]), PAL["clim"], ":", 1.65),
     ]:
         ev = np.sort(err_arr[np.isfinite(err_arr)])
@@ -351,7 +351,7 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
         mi_v, mp_v = float(np.mean(e_iso)), float(np.mean(e_prim))
         ax2.scatter([mi_v], [yi - 0.05], marker="D", s=40, color=col, edgecolors=PAL["ink"], lw=0.95, zorder=7)
         ax2.scatter([mp_v], [yi - 0.05], marker="s", s=34, color="white", edgecolors=col, lw=1.3, zorder=6)
-        ax2.text(max_x_err - 0.8, yi + 0.15, f"Iso: {mi_v:.2f} h (All: {mp_v:.2f} h)", ha="right", va="bottom",
+        ax2.text(max_x_err - 0.8, yi + 0.15, f"Iso: {mi_v:.2f} h (Rep: {mp_v:.2f} h)", ha="right", va="bottom",
                  fontsize=7.3, fontweight="bold" if is_j else "normal", color=PAL["joint_dark"] if is_j else PAL["ink"])
     ax2.set_yticks(range(len(order_plot))); ax2.set_yticklabels([x[0] for x in order_plot], fontsize=8.4)
     ax2.set_xlim(0.0, max_x_err); ax2.set_ylim(-0.48, 3.68)
@@ -359,7 +359,7 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
     panel_title(ax2, "(b)", "Transit-Time Error Distributions")
     ax2.legend(handles=[
         Line2D([0], [0], marker="D", color="none", markerfacecolor=PAL["joint"], markeredgecolor=PAL["ink"], markersize=5.5, label="Isolated ($n=115$)"),
-        Line2D([0], [0], marker="s", color="none", markerfacecolor="white", markeredgecolor=PAL["joint"], markeredgewidth=1.3, markersize=5.2, label="All Primary ($n=151$)"),
+        Line2D([0], [0], marker="s", color="none", markerfacecolor="white", markeredgecolor=PAL["joint"], markeredgewidth=1.3, markersize=5.2, label="Representative ($n=151$)"),
     ], loc="upper left", fontsize=6.8, ncol=2)
 
     style_apj_ax(ax3, grid_axis="x", minor_y=False)
@@ -387,7 +387,7 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
     panel_title(ax3, "(c)", "Transit-Time MAE Reduction (95% CI)")
     ax3.legend(handles=[
         Line2D([0], [0], marker="o", color=PAL["joint"], markeredgecolor=PAL["ink"], lw=1.7, markersize=5.6, label="Isolated ($n=115$, 95% CI)"),
-        Line2D([0], [0], marker="s", color=PAL["aia"], ls="--", lw=1.4, markerfacecolor="white", markersize=5.2, label="All Primary ($n=151$, 95% CI)"),
+        Line2D([0], [0], marker="s", color=PAL["aia"], ls="--", lw=1.4, markerfacecolor="white", markersize=5.2, label="Representative ($n=151$, 95% CI)"),
     ], loc="lower right", fontsize=6.85)
     save_apj_pair(fig3, "Fig3_ablations", out_dir)
 
@@ -487,14 +487,14 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
         vals = [float(np.mean(np.abs(ttp[fn(ttt)] - ttt[fn(ttt)]))) for _, fn in reg_defs]
         all_c_v.extend(vals)
         ax4c.plot(x_reg + dx, vals, marker=mk, ls=ls, color=col, lw=lw, markersize=6.2 if ml == "Joint AIA+C2" else 5.3,
-                  markeredgecolor=PAL["ink"] if ml == "Joint AIA+C2" else col, label=f"{ml} (Primary)", zorder=6 if ml == "Joint AIA+C2" else 4)
+                  markeredgecolor=PAL["ink"] if ml == "Joint AIA+C2" else col, label=f"{ml} (Rep.)", zorder=6 if ml == "Joint AIA+C2" else 4)
     tt_jip = iso_ref["cv_transit_hours"].to_numpy(dtype=np.float64)
     vals_ji = [float(np.mean(np.abs(tt_jip[fn(t_iso_r)] - t_iso_r[fn(t_iso_r)]))) for _, fn in reg_defs]
     all_c_v.extend(vals_ji)
     ax4c.plot(x_reg - 0.09, vals_ji, marker="o", ls="--", color=PAL["teal"], markerfacecolor="white", markeredgewidth=1.5, markersize=5.4, lw=1.75, label="Joint (Isolated)", zorder=7)
     ax4c.set_xticks(x_reg); ax4c.set_xticklabels(reg_labels, fontsize=8.0); ax4c.set_xlim(-0.38, 2.38)
     ax4c.set_ylim(max(0.0, min(all_c_v) - 2.2), max(all_c_v) + 4.5); ax4c.set_ylabel("Transit-Time MAE (h)")
-    panel_title(ax4c, "(c)", "Transit-Time MAE by Speed Regime")
+    panel_title(ax4c, "(c)", "MAE by Actual Transit-Time Regime")
     ax4c.legend(loc="upper left", fontsize=6.95, ncol=2)
 
     style_apj_ax(ax4d)
@@ -521,7 +521,7 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
                   markeredgecolor=PAL["ink"] if ml == "Joint AIA+C2" else col, label=ml, zorder=6 if ml == "Joint AIA+C2" else 4)
     ax4d.set_xticks(xb); ax4d.set_xticklabels([f"{tg}\n($n={c}$)" for (_, _, tg), c in zip(seg_edges, b_cnts)], fontsize=7.6)
     ax4d.set_xlabel("Actual Transit Time $T$ (h)"); ax4d.set_ylabel("Mean Bias $\\hat{T} - T$ (h)")
-    panel_title(ax4d, "(d)", "Transit-Time Bias by Speed Bin (Isolated)")
+    panel_title(ax4d, "(d)", "Mean Bias Across Transit-Time Bins")
     ax4d.legend(loc="upper right", fontsize=6.9, ncol=2)
     save_apj_pair(fig4, "Fig4_physical_complementarity", out_dir)
 
@@ -574,12 +574,12 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
                label=f"SDO/AIA 193 $\\mathrm{{\\AA}}$ ({s2_a_tot:.1f}%)")
     ax_s2.fill_between(t_min, np.maximum(0, s2_a - s2_a_se), s2_a + s2_a_se, color=PAL["aia"], alpha=0.15, zorder=2)
     ax_s2.annotate(
-        f"Outer-Corona Peak ($t_0 {int(pk_min):+d}\\,\\mathrm{{min}}$)\n{pk_val:.1f}% Total ({pk_self:.1f}% of C2)",
+        f"Step Max at $t_0 {int(pk_min):+d}\\,\\mathrm{{min}}$ (early/mid boundary, {pk_val:.1f}%)\nEvent centroid $t_{{\\mathrm{{C2}}}}^{{\\mathrm{{IG}}}}$ tracks $V_0$ ($\\rho = -0.524$)",
         xy=(pk_min, pk_val + 0.15),
-        xytext=(-16.0, y_max_ig * 0.81),
-        arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.05, "connectionstyle": "arc3,rad=-0.12"},
-        fontsize=7.10, fontweight="bold", color=PAL["joint_dark"], ha="left", va="center",
-        bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": "#FDBA74", "alpha": 0.96}, zorder=8,
+        xytext=(-18.0, y_max_ig * 0.81),
+        arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.0, "connectionstyle": "arc3,rad=-0.12"},
+        fontsize=6.75, color=PAL["ink"], ha="left", va="center",
+        bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": "#CBD5E1", "alpha": 0.96}, zorder=8,
     )
     ins_r = ax_s2.inset_axes([0.53, 0.44, 0.43, 0.22])
     style_apj_ax(ins_r, grid_axis="none", minor_x=False, minor_y=False)
@@ -592,12 +592,12 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
     ins_r.set_xlim(0, 100); ins_r.set_ylim(-0.55, 1.55)
     ins_r.set_yticks([0, 1]); ins_r.set_yticklabels(["Transit", "Arrival"], fontsize=6.7)
     ins_r.set_xticks([0, 50, 100]); ins_r.tick_params(labelsize=6.3)
-    ins_r.set_title("Attribution Share Across Tasks (%)", fontsize=6.7, fontweight="bold", pad=2.5)
+    ins_r.set_title("Encoder IG Share (%)", fontsize=6.7, fontweight="bold", pad=2.5)
     ax_s2.set_xlim(-28, 246); ax_s2.set_ylim(0.0, y_max_ig)
     ax_s2.set_xticks([-24, 0, 60, 120, 180, 240])
     ax_s2.set_xlabel("Time Relative to $t_0$ (min)")
     ax_s2.set_ylabel("Attribution Share (%)")
-    panel_title(ax_s2, "(b)", f"Transit-Time Attribution (C2 {s2_c_tot:.1f}% / AIA {s2_a_tot:.1f}%)")
+    panel_title(ax_s2, "(b)", f"Transit-Time Encoder IG (C2 {s2_c_tot:.1f}% / AIA {s2_a_tot:.1f}%)")
     ax_s2.legend(loc="upper right", fontsize=7.55)
 
     style_apj_ax(ax_w1)
@@ -618,17 +618,17 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
         if pv < 0.05:
             ax_w1.text(hi, aj + 0.016, "*", ha="center", va="bottom", fontsize=10.5, fontweight="bold", color=PAL["joint_dark"], zorder=9)
     ax_w1.annotate(
-        f"$1.5\\,\\mathrm{{h}}$ Joint ({ap_j[2]:.3f}) $> 4.0\\,\\mathrm{{h}}$ AIA ({ap_a[-1]:.3f})\n* $p<0.05$ vs. AIA ($1.5$–$4.0\\,\\mathrm{{h}}$)",
+        f"$1.5\\,\\mathrm{{h}}$ Joint ({ap_j[2]:.3f}) vs. $1.5\\,\\mathrm{{h}}$ AIA ({ap_a[2]:.3f}, $p=0.024$)\nApproaches $4.0\\,\\mathrm{{h}}$ AIA ({ap_a[-1]:.3f}); * $p<0.05$ vs. same-window AIA",
         xy=(1.5, ap_j[2] + 0.008),
         xytext=(0.45, 0.515),
         arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 0.95, "connectionstyle": "arc3,rad=-0.10"},
-        fontsize=6.9, color=PAL["joint_dark"], ha="left", va="center",
+        fontsize=6.85, color=PAL["joint_dark"], ha="left", va="center",
         bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": "#FDBA74", "alpha": 0.96}, zorder=9,
     )
     ax_w1.set_xticks([0.5, 1.0, 1.5, 2.0, 3.0, 4.0]); ax_w1.set_xlim(0.30, 4.20); ax_w1.set_ylim(0.0, 0.57)
-    ax_w1.set_xlabel("Post-Eruption Time Window After $t_0$ (h)")
+    ax_w1.set_xlabel("Cutoff Window After C2 First Appearance $t_0$ (h)")
     ax_w1.set_ylabel("Arrival PR-AUC")
-    panel_title(ax_w1, "(c)", "Arrival PR-AUC Across Time Windows")
+    panel_title(ax_w1, "(c)", "Arrival PR-AUC Across Cutoff Windows")
     ax_w1.legend(loc="lower right", fontsize=7.0)
 
     style_apj_ax(ax_w2)
@@ -644,17 +644,17 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
                label=f"C2-Only ($0.5\\,\\mathrm{{h}}$: {mc[0]:.2f} h $\\rightarrow$ $4.0\\,\\mathrm{{h}}$: {mc[-1]:.2f} h)")
     ax_w2.axvline(2.0, color=PAL["teal"], ls="--", lw=0.95, alpha=0.65, zorder=1)
     ax_w2.annotate(
-        f"$2.0\\,\\mathrm{{h}}$ Joint ({mj[3]:.2f} h)\nbeats full $4.0\\,\\mathrm{{h}}$ AIA/C2 ($p=0.016$ vs. AIA)",
+        f"$2.0\\,\\mathrm{{h}}$ Joint ({mj[3]:.2f} h): $-1.04\\,\\mathrm{{h}}$ vs. $2.0\\,\\mathrm{{h}}$ AIA ($p=0.016$)\nApproaches $4.0\\,\\mathrm{{h}}$ AIA ({ma[-1]:.2f} h) & $4.0\\,\\mathrm{{h}}$ C2 ({mc[-1]:.2f} h)",
         xy=(2.0, mj[3] - 0.08),
-        xytext=(1.75, 9.52),
+        xytext=(1.52, 9.52),
         arrowprops={"arrowstyle": "->", "color": PAL["teal"], "lw": 0.95, "connectionstyle": "arc3,rad=-0.10"},
-        fontsize=6.9, color=PAL["teal"], ha="left", va="center",
-        bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": "#99F6E4", "alpha": 0.96}, zorder=9,
+        fontsize=6.7, color=PAL["teal"], ha="left", va="center",
+        bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": PAL["teal"], "lw": 0.9, "alpha": 0.96}, zorder=9,
     )
     ax_w2.set_xticks([0.5, 1.0, 1.5, 2.0, 3.0, 4.0]); ax_w2.set_xlim(0.30, 4.20); ax_w2.set_ylim(8.9, 15.2)
-    ax_w2.set_xlabel("Post-Eruption Time Window After $t_0$ (h)")
+    ax_w2.set_xlabel("Cutoff Window After C2 First Appearance $t_0$ (h)")
     ax_w2.set_ylabel("Isolated Transit-Time MAE (h)")
-    panel_title(ax_w2, "(d)", "Transit-Time MAE Across Time Windows")
+    panel_title(ax_w2, "(d)", "Transit-Time MAE Across Cutoff Windows")
     ax_w2.legend(loc="upper right", fontsize=7.0)
 
     save_apj_pair(fig, "Fig5_temporal_attribution", out_dir)

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Step 0: 构建 2010-08 ~ 2026-06 同代开放全晕/部分晕 CME 主样本总表与标签审计
-严格只读访问旧目录 cme_event_dataset，所有产物写入本实验独立目录。
+Step 0: Build the 2010-08 to 2026-06 wide-angle CME master catalog and Richardson-Cane matching audit.
 """
 
 import hashlib
@@ -15,7 +14,7 @@ import pandas as pd
 
 
 EXP_ROOT = Path(__file__).resolve().parents[1]
-CFG_PATH = EXP_ROOT / "configs" / "exp_config.json"
+CFG_PATH = EXP_ROOT / "configs" / "catalog_matching_config.json"
 
 
 def sha256_file(path: Path) -> str:

@@ -102,11 +102,6 @@ def main() -> None:
 
     if args.phase in ("train_cv5", "full_cv5"):
         print(f"=== [train_cv5] 5-Fold Cross-Validation on 2,542 Wide-Angle CMEs (run_id={args.run_id}) ===", flush=True)
-        locked_s2_path = run_dirs.root / "frozen_stage2_spec.json"
-        if locked_s2_path.exists():
-            sel_s2 = str(json.loads(locked_s2_path.read_text(encoding="utf-8"))["selected_stage2_scheme"])
-            for _, sp in specs:
-                sp.stage2_mode = sel_s2
         full_cat = load_merged_catalog(historical_only=False)
         cv5_res = {}
         for lbl, sp in specs:

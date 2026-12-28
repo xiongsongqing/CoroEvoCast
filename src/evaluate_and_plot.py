@@ -33,7 +33,6 @@ from sklearn.metrics import average_precision_score, precision_recall_curve
 from src.apj_style import PAL, apply_apj_rcparams, panel_title, save_apj_pair, style_apj_ax
 from src.config import (
     EVENTS_NPZ_DIR,
-    FROZEN_STAGE2_SPEC_PATH,
     FROZEN_TRAINING_CONFIG_PATH,
     GRID_CENTERS_23,
     ExperimentSpec,
@@ -47,7 +46,7 @@ from src.metrics import (
     evaluate_comprehensive_forecast,
     evaluate_transit_and_two_stage_forecast,
 )
-from src.stage2_selection import solve_dbm_hours_np
+from src.kinematics import solve_dbm_hours_np
 from src.trainer import build_model_from_spec, load_merged_catalog
 
 CORE_FOUR_MODELS: list[tuple[str, str, str]] = [
@@ -451,97 +450,6 @@ def generate_table2_and_statistics(
         json.dumps(stats_payload, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return df_compact, df_ext, stats_payload
-
-
-def generate_appendix_tables(run_dirs: RunDirectories, active_spec: ExperimentSpec | None = None) -> None:
-    """动态生成附录表 A1（实现与训练配置）与附录表 A2（历史期内部第二阶段 A-F 必要性消融表）。"""
-    if active_spec is None:
-        if FROZEN_TRAINING_CONFIG_PATH.exists():
-            cfg_obj = json.loads(FROZEN_TRAINING_CONFIG_PATH.read_text(encoding="utf-8"))
-            spec_dict = cfg_obj.get("joint_spec", {})
-            valid_keys = set(ExperimentSpec.__dataclass_fields__.keys())
-            active_spec = ExperimentSpec(**{k: v for k, v in spec_dict.items() if k in valid_keys})
-        else:
-            active_spec = ExperimentSpec()
-
-    model_j = build_model_from_spec(active_spec)
-    n_params_total = sum(p.numel() for p in model_j.parameters())
-    n_params_c2 = (
-        (sum(p.numel() for p in model_j.c2_spatial.parameters()) if model_j.c2_spatial is not None else 0)
-        + (sum(p.numel() for p in model_j.c2_temporal.parameters()) if model_j.c2_temporal is not None else 0)
-    )
-    n_params_aia = (
-        (sum(p.numel() for p in model_j.aia_spatial.parameters()) if model_j.aia_spatial is not None else 0)
-        + (sum(p.numel() for p in model_j.aia_temporal.parameters()) if model_j.aia_temporal is not None else 0)
-    )
-
-    rows_a1 = [
-        ("Dual-Source Temporal Grid", f"23 steps, 12-min cadence, [-24, +240] min around LASCO C2 first appearance t0"),
-        ("Input Channels (128x128)", "3 channels per source: normalized intensity, base-diff/base-ratio, running-diff"),
-        ("Spatial-Temporal Encoders", f"4-layer 2D CNN (16-24-36-40) + 3-layer causal 1D TCN -> 64-D latents (C2: {n_params_c2:,}, AIA: {n_params_aia:,} params)"),
-        ("Time-Averaged Fair Baseline", "Identical 3-channel inputs, spatial CNN, fusion & training budget; replaces TCN with MaskedMeanTemporalPool"),
-        ("Stage-1 Dual-Source Fusion", f"Low-corona gated modulation z_C2 * sigmoid(W_a z_AIA) + missing-AIA C2 fallback (8D summary={active_spec.use_stage1_handcrafted_8d})"),
-        ("Locked Stage-2 Transit Mode", f"{active_spec.stage2_mode} (selected strictly on 2010-2021 historical 5-fold CV)"),
-        ("Total Joint Model Parameters", f"{n_params_total:,} parameters"),
-        ("Training & Calibration Protocol", f"1:3 balanced mini-batches (8 pos + 24 neg), AdamW (lr={active_spec.lr:.1e}, wd={active_spec.weight_decay:.1e}), Val temperature + prior correction"),
-        ("Physics-Preserving Augmentation", "Synchronized North-South flip only (East-West flip forbidden to preserve Parker-spiral asymmetry)"),
-    ]
-    df_a1 = pd.DataFrame(rows_a1, columns=["Component / Protocol", "Locked Specification"])
-    df_a1.to_csv(run_dirs.tables / "TableA1_Implementation_Details.csv", index=False, encoding="utf-8")
-    _render_table_preview_png(
-        df_a1,
-        "Table A1. Summary of Observation Preprocessing, Lightweight Analysis Architecture, and Validation Settings",
-        "Note: All four core models share identical spatial resolution, 3-channel intensity/difference representations, optimizer schedules, and early-stopping patience.",
-        run_dirs.tables / "TableA1_Implementation_Details.png",
-    )
-
-    s2_csv = run_dirs.tables / "sc24_internal_stage2_ablation_AF.csv"
-    if s2_csv.exists():
-        df_s2_raw = pd.read_csv(s2_csv)
-        sel_name = ""
-        if (run_dirs.root / "frozen_stage2_spec.json").exists():
-            sel_name = json.loads((run_dirs.root / "frozen_stage2_spec.json").read_text(encoding="utf-8")).get("selected_stage2_scheme", "")
-        elif FROZEN_STAGE2_SPEC_PATH.exists():
-            sel_name = json.loads(FROZEN_STAGE2_SPEC_PATH.read_text(encoding="utf-8")).get("selected_stage2_scheme", "")
-
-        scheme_desc_map = {
-            "Climatology": "In-fold empirical mean transit time",
-            "DBM_1D_CatalogV0": "1D analytical DBM (catalog linear speed v0)",
-            "A1_AIA_Stat_12d": "12-D AIA 193 A image statistics + Ridge",
-            "A2_AIA_Stat_13d": "12-D AIA stats + valid-frame ratio (13-D) + Ridge",
-            "B_Dual_Stat": "Dual-source AIA + C2 image statistics + Ridge",
-            "C_TimeAvg_Simple_Ridge": "Time-Averaged frozen CNN latents [z_C2, z_AIA] + Ridge",
-            "C_Simple_Ridge": "Ordered Joint frozen CNN latents [z_C2, z_AIA] + Ridge",
-            "D_CNN_Basic_Geom": "Frozen CNN latents + permutation-invariant geometry",
-            "E_Lean_DBM_Ridge": "Decoupled DBM scales + constrained log-time Ridge",
-            "F_Legacy_DBM_Monotonic": "Full DBM + Ridge/Huber monotonic log-time head",
-        }
-        disp_rows = []
-        for _, r in df_s2_raw.iterrows():
-            sc = str(r["Scheme"])
-            tag = f"* {sc} (Selected)" if sc == sel_name else sc
-            fast_v = float(r.get("Fast_lt50h_MAE_h", np.nan))
-            mid_v = float(r.get("Mid_50_80h_MAE_h", np.nan))
-            slow_v = float(r.get("Slow_gt80h_MAE_h", np.nan))
-            disp_rows.append({
-                "Stage-2 Scheme (SC24 Internal 5-Fold)": tag,
-                "Inputs & Specification": str(r.get("Description", scheme_desc_map.get(sc, sc))),
-                "Iso MAE (h)": f"{float(r['Iso_MAE_h']):.2f}",
-                "Iso r": f"{float(r['Iso_r']):.2f}",
-                "Prim MAE (h)": f"{float(r['Prim_MAE_h']):.2f}",
-                "Fast (<50h) MAE": f"{fast_v:.2f}" if np.isfinite(fast_v) else "N/A",
-                "Mid (50-80h) MAE": f"{mid_v:.2f}" if np.isfinite(mid_v) else "N/A",
-                "Slow (>80h) MAE": f"{slow_v:.2f}" if np.isfinite(slow_v) else "N/A",
-                "Fold SD (h)": f"{float(r.get('Fold_MAE_Std_h', 0.0)):.2f}",
-            })
-        df_a2 = pd.DataFrame(disp_rows)
-        df_a2.to_csv(run_dirs.tables / "TableA2_Stage2_Necessity_Ablation.csv", index=False, encoding="utf-8")
-        _render_table_preview_png(
-            df_a2,
-            "Table A2. Stage-2 Transit-Time Regression Necessity Ablation on Historical SC24 Internal 5-Fold Cross-Validation (Zero SC25 Access)",
-            "Note: Schemes A1-F are fitted strictly inside each historical SC24 inner training fold and evaluated out-of-fold prior to locking the final Stage-2 regressor.",
-            run_dirs.tables / "TableA2_Stage2_Necessity_Ablation.png",
-        )
 
 
 def build_fig1_real_obs_workflow(cat_df: pd.DataFrame, run_dirs: RunDirectories, stage2_label: str = "Frozen-Feature Log-Time Regression") -> None:
@@ -1349,15 +1257,8 @@ def run_evaluation_and_plots(
     df_t2_compact, _, stats_payload = generate_table2_and_statistics(
         cat_df, cv_map, sc25_map, run_dirs, n_boot=n_boot
     )
-    generate_appendix_tables(run_dirs)
 
-    s2_lbl = "Frozen-Feature Log-Time Regression"
-    for sp_p in (run_dirs.root / "frozen_stage2_spec.json", FROZEN_STAGE2_SPEC_PATH):
-        if sp_p.exists():
-            sel = json.loads(sp_p.read_text(encoding="utf-8")).get("selected_stage2_scheme", "")
-            if sel:
-                s2_lbl = sel.replace("_", " ")
-                break
+    s2_lbl = "1D Drag-Constrained Log-Time Regression"
 
     if not skip_plots:
         build_fig1_real_obs_workflow(cat_df, run_dirs, stage2_label=s2_lbl)
