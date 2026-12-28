@@ -272,11 +272,6 @@ class OnlineTransitHead(nn.Module):
         nn.init.zeros_(self.reg_linear.weight)
         nn.init.zeros_(self.reg_linear.bias)
 
-        lat_dim = self.z_dim * 2 if modality == "dual" else self.z_dim
-        self.register_buffer("use_direct_latent_ridge", torch.tensor(0, dtype=torch.uint8))
-        self.register_buffer("direct_latent_w", torch.zeros(lat_dim, dtype=torch.float32))
-        self.register_buffer("direct_latent_b", torch.tensor(math.log(67.5), dtype=torch.float32))
-
     def _get_geom_cache(self, h: int, w: int, device: torch.device) -> dict[str, torch.Tensor]:
         key = (h, w, device)
         if key not in self._cached_geom:
@@ -394,19 +389,6 @@ class OnlineTransitHead(nn.Module):
         has_aia: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Differentiable neural encoder pathway mapping (z_C2, z_AIA) -> ln T for IG attribution."""
-        if bool(self.use_direct_latent_ridge.item()):
-            if self.modality == "dual":
-                assert z_c2 is not None and z_aia is not None
-                ha = has_aia.unsqueeze(-1).float() if has_aia is not None else torch.ones_like(z_aia[:, :1]).float()
-                lat = torch.cat([z_c2.float(), z_aia.float() * ha], dim=-1)
-            elif self.modality == "c2_only":
-                assert z_c2 is not None
-                lat = z_c2.float()
-            else:
-                assert z_aia is not None
-                lat = z_aia.float()
-            return lat @ self.direct_latent_w.float() + self.direct_latent_b.float()
-
         reg_w = self.reg_linear.weight.squeeze(0).float()
         f_std = self.feat_std.float().clamp(min=1e-4)
         out = self.base_log_hours.float() + self.reg_linear.bias.squeeze(0).float()
@@ -432,9 +414,6 @@ class OnlineTransitHead(nn.Module):
         z_c2: torch.Tensor | None,
         z_aia: torch.Tensor | None,
     ) -> torch.Tensor:
-        if bool(self.use_direct_latent_ridge.item()):
-            log_t = self.predict_log_transit_from_latents_only(z_c2, z_aia, has_aia=(aia_mask.sum(dim=1) > 0.5).float())
-            return torch.exp(log_t.clamp(2.4, 5.2)).clamp(15.0, 130.0)
         raw_f = self.build_feature_vector(c2_seq, c2_mask, aia_seq, aia_mask, z_c2, z_aia)
         norm_f = ((raw_f - self.feat_mean.float()) / self.feat_std.float().clamp(min=1e-4)).clamp(-8.0, 8.0)
         log_t = self.base_log_hours.float() + self.reg_linear(norm_f.to(self.reg_linear.weight.dtype)).squeeze(-1).float()

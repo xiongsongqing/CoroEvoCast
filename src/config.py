@@ -54,6 +54,13 @@ BATCH_POS: int = 8
 BATCH_NEG: int = 24
 BATCH_SIZE_EVAL: int = 64
 
+CORE_FOUR_MODELS: list[tuple[str, str]] = [
+    ("Joint AIA+C2", "joint_aia_c2"),
+    ("AIA-Only", "aia_only"),
+    ("C2-Only", "c2_only"),
+    ("Time-Averaged", "time_averaged"),
+]
+
 
 @dataclass
 class RunDirectories:

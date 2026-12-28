@@ -24,12 +24,12 @@ import pandas as pd
 import pytest
 import torch
 
-from src.attribution_and_windows import compute_temporal_ig_with_completeness, load_strict_ensemble_models
+from src.attribution import compute_temporal_ig_with_completeness, load_strict_ensemble_models
 from src.build_dataset import build_all_events, validate_event_npz_payload
 from src.calibration import ValCalibrator
 from src.config import CATALOG_PATH, EVENTS_NPZ_DIR, PROJECT_ROOT, ExperimentSpec, build_four_core_specs, get_run_dirs
 from src.dataset import CMESequenceDataset, apply_strict_exposure_cutoff_batch, clear_dataset_caches
-from src.evaluate_and_plot import generate_table2_and_statistics
+from src.metrics import evaluate_transit_and_two_stage_forecast
 from src.model import CoroEvoCast
 from src.trainer import build_model_from_spec, load_merged_catalog, load_saved_checkpoint_and_calibrator
 
@@ -375,7 +375,7 @@ class TestDataAndResultTrustworthiness:
 
     def test_zero_hardcoded_metric_numbers_and_dynamic_table_response(self) -> None:
         banned_literals = {"10.37", "87.7", "51.9", "0.414", "0.509", "ARCHIVED_PREDICTIONS_DIR", "ARCHIVED_TABLES_DIR"}
-        for fname in ("evaluate_and_plot.py", "attribution_and_windows.py"):
+        for fname in ("attribution.py", "kinematics.py", "model.py"):
             src_txt = (PROJECT_ROOT / "src" / fname).read_text(encoding="utf-8")
             tree = ast.parse(src_txt)
             # 跳过模块首行 docstring，严格扫描全部可执行 AST 节点常量
@@ -408,10 +408,16 @@ class TestDataAndResultTrustworthiness:
                 cv_m1[lbl], sc_m1[lbl] = d1.copy(), d1.copy()
 
                 d2 = d1.copy()
-                d2["cv_transit_hours"] = d1["cv_transit_hours"] + 9.5
-                d2["ens_transit_hours"] = d1["ens_transit_hours"] + 9.5
+                d2["cv_transit_hours"] = d1["cv_transit_hours"] + 35.0
+                d2["ens_transit_hours"] = d1["ens_transit_hours"] + 35.0
                 cv_m2[lbl], sc_m2[lbl] = d2.copy(), d2.copy()
 
-            t2_a, _, _ = generate_table2_and_statistics(cat, cv_m1, sc_m1, rd, n_boot=50)
-            t2_b, _, _ = generate_table2_and_statistics(cat, cv_m2, sc_m2, rd, n_boot=50)
-            assert not t2_a["Primary MAE"].equals(t2_b["Primary MAE"])
+            m_a = evaluate_transit_and_two_stage_forecast(
+                cv_m1["Joint AIA+C2"], cv_m1["Joint AIA+C2"]["cv_prob"].to_numpy(), 0.25,
+                cv_m1["Joint AIA+C2"]["cv_transit_hours"].to_numpy(), climatology_hours=68.0,
+            )
+            m_b = evaluate_transit_and_two_stage_forecast(
+                cv_m2["Joint AIA+C2"], cv_m2["Joint AIA+C2"]["cv_prob"].to_numpy(), 0.25,
+                cv_m2["Joint AIA+C2"]["cv_transit_hours"].to_numpy(), climatology_hours=68.0,
+            )
+            assert m_a["oracle_primary_mae"] != m_b["oracle_primary_mae"]

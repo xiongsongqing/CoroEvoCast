@@ -625,7 +625,6 @@ class Trainer:
             torch.from_numpy(best_w.astype(np.float32)).unsqueeze(0).to(tt_head.reg_linear.weight.device)
         )
         tt_head.reg_linear.bias.data.fill_(best_b)
-        tt_head.use_direct_latent_ridge.fill_(0)
 
         for bun_x in (bun_tr, bun_va):
             qx = np.clip((bun_x["stage2_q_raw"].astype(np.float64) - f_mean) / np.maximum(f_std, 1e-4), -8.0, 8.0)
@@ -1095,9 +1094,7 @@ class Trainer:
         final_cls_w_norm = float(sum(p.detach().float().norm().item() for p in model.cls_head.parameters()))
         assert abs(final_cls_w_norm - init_cls_w_norm) > 1e-6, f"[{run_tag}] 分类头参数未发生实际更新！"
         assert model.transit_head is not None
-        reg_w_norm = float(model.transit_head.reg_linear.weight.detach().float().norm().item()) + float(
-            model.transit_head.direct_latent_w.detach().float().norm().item()
-        )
+        reg_w_norm = float(model.transit_head.reg_linear.weight.detach().float().norm().item())
         assert reg_w_norm >= 0.0 and n_prim_fitted >= 5, f"[{run_tag}] 第二阶段回归未有效拟合！"
 
         final_state = copy.deepcopy(model.state_dict())
@@ -1124,29 +1121,6 @@ class Trainer:
         }
         torch.save(ckpt_payload, ckpt_dir / f"{run_tag}.pt")
         best_calibrator.save_json(ckpt_dir / f"{run_tag}_calibration.json")
-
-        # 导出折内独立冻结特征包（直接复用已提取的冻结特征包，零重复扫描）
-        if export_frozen_fold_dir is not None:
-            export_frozen_fold_dir.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(export_frozen_fold_dir / "train_features.npz", **bun_tr_f)
-            np.savez_compressed(export_frozen_fold_dir / "val_features.npz", **bun_va_f)
-            train_df[["cdaw_id"]].to_csv(export_frozen_fold_dir / "train_event_ids.csv", index=False, encoding="utf-8")
-            val_df[["cdaw_id"]].to_csv(export_frozen_fold_dir / "val_event_ids.csv", index=False, encoding="utf-8")
-            (export_frozen_fold_dir / "training_config.json").write_text(
-                json.dumps({"spec": self.spec.to_dict(), "seed": self.seed, "run_tag": run_tag}, indent=2),
-                encoding="utf-8",
-            )
-            (export_frozen_fold_dir / "feature_schema.json").write_text(
-                json.dumps(
-                    {
-                        "z_concat_dim": int(bun_tr_f["z_concat"].shape[1]),
-                        "perm_invariant_geom_dim": int(bun_tr_f["perm_invariant_geom"].shape[1]),
-                        "stage2_q_dim": int(bun_tr_f["stage2_q_raw"].shape[1]),
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
 
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
@@ -1189,65 +1163,20 @@ def load_saved_checkpoint_and_calibrator(
     model = build_model_from_spec(spec).to(device)
     model.remove_auxiliary_heads_for_inference()
 
-    # 精确兼容服务器 v11 历史权重的旧字段名（outage_* -> missing_aia_*, base_hours[target_mode=1] -> base_log_hours）
-    sd_raw = dict(payload["state_dict"])
-    v11_key_renames = {
-        "outage_logit_scale": "missing_aia_logit_scale",
-        "outage_logit_shift": "missing_aia_logit_shift",
-        "c2_outage_head.0.weight": "c2_missing_aia_head.0.weight",
-        "c2_outage_head.0.bias": "c2_missing_aia_head.0.bias",
-        "c2_outage_head.1.weight": "c2_missing_aia_head.1.weight",
-        "c2_outage_head.1.bias": "c2_missing_aia_head.1.bias",
-        "c2_outage_head.3.weight": "c2_missing_aia_head.3.weight",
-        "c2_outage_head.3.bias": "c2_missing_aia_head.3.bias",
-    }
-    for old_k, new_k in v11_key_renames.items():
-        if old_k in sd_raw and new_k not in sd_raw:
-            sd_raw[new_k] = sd_raw.pop(old_k)
-
-    if "transit_head.base_hours" in sd_raw and "transit_head.base_log_hours" not in sd_raw:
-        t_mode = int(sd_raw["transit_head.target_mode"].item()) if "transit_head.target_mode" in sd_raw else 1
-        if t_mode != 1:
-            raise RuntimeError(f"[{ckpt_path.name}] 检测到非对数时间旧权重 (target_mode={t_mode})，拒绝加载！")
-        bh = float(sd_raw.pop("transit_head.base_hours").item())
-        sd_raw["transit_head.base_log_hours"] = torch.tensor(bh, dtype=torch.float32)
-
-    if "transit_head.prior_scale" in sd_raw and "transit_head.reg_linear.weight" in sd_raw:
-        ps = sd_raw["transit_head.prior_scale"].float().view(1, -1)
-        sd_raw["transit_head.reg_linear.weight"] = sd_raw["transit_head.reg_linear.weight"].float() * ps
-
-    v11_unused_buffers = {
-        "transit_head.speed_cal_a",
-        "transit_head.speed_cal_b",
-        "transit_head.has_speed_cal",
-        "transit_head.c2_width_w",
-        "transit_head.c2_width_b",
-        "transit_head.dual_invdbm_w",
-        "transit_head.dual_invdbm_b",
-        "transit_head.dual_width_w",
-        "transit_head.dual_width_b",
-        "transit_head.has_dual_proj",
-        "transit_head.inv_dbm_mean",
-        "transit_head.inv_dbm_std",
-        "transit_head.mlp_inv_blend",
-        "transit_head.prior_scale",
-        "transit_head.target_mode",
-    }
-    sd = {k: v for k, v in sd_raw.items() if k not in v11_unused_buffers}
-    missing, unexpected = model.load_state_dict(sd, strict=False)
-    allowed_missing = {
+    deprecated_buffers = {
         "transit_head.use_direct_latent_ridge",
         "transit_head.direct_latent_w",
         "transit_head.direct_latent_b",
     }
-    bad_missing = [k for k in missing if k not in allowed_missing]
+    sd = {k: v for k, v in dict(payload["state_dict"]).items() if k not in deprecated_buffers}
+    missing, unexpected = model.load_state_dict(sd, strict=False)
     bad_unexp = [
         k
         for k in unexpected
         if not k.startswith(("aia_order_head.", "c2_dbm_aux_head.", "aia_phys_aux_head."))
     ]
-    if bad_missing or bad_unexp:
-        raise RuntimeError(f"[{ckpt_path.name}] 权重结构不兼容: missing={bad_missing}, unexpected={bad_unexp}")
+    if missing or bad_unexp:
+        raise RuntimeError(f"[{ckpt_path.name}] Checkpoint state_dict mismatch: missing={missing}, unexpected={bad_unexp}")
 
     model.eval()
     return model, cal, spec, tuple(payload["speed_stats"]), tuple(payload["width_stats"])

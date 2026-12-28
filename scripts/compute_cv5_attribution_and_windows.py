@@ -38,6 +38,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config import (  # noqa: E402
     ALIGNMENT_PATH,
+    CORE_FOUR_MODELS,
     EVENTS_NPZ_DIR,
     EXT_HALO_PATH,
     GRID_CENTERS_23,
@@ -46,20 +47,8 @@ from src.config import (  # noqa: E402
     get_run_dirs,
 )
 from src.dataset import CMESequenceDataset, apply_strict_exposure_cutoff_batch  # noqa: E402
-from src.evaluate_and_plot import CORE_FOUR_MODELS  # noqa: E402
 from src.metrics import compute_regression_subset_metrics, evaluate_comprehensive_forecast  # noqa: E402
 from src.trainer import load_merged_catalog, load_saved_checkpoint_and_calibrator  # noqa: E402
-
-
-RIDGE_FEATURE_NAMES = [
-    "C2_DBM_Scale_Proj",
-    "AIA_DBM_Scale_Proj",
-    "C2_Outer_Arrival",
-    "AIA_Early_Disturb",
-    "AIA_Mean_Dimming",
-    "AIA_RDI_Amp",
-    "Source_Cos_Theta",
-]
 
 
 def paired_cluster_bootstrap_cv5(
@@ -155,25 +144,6 @@ def paired_cluster_bootstrap_cv5(
         "p_twosided_cluster_prim_mae": _p2(d_prim_l),
         "p_twosided_wilcoxon_prim_mae": w_prim_p,
     }
-
-
-def extract_5fold_ridge_coefficients(rd: RunDirectories) -> pd.DataFrame:
-    """从 5 个正式五折 Joint 权重实时提取 7 维标准化传播时间岭回归权重。"""
-    rows = []
-    for k in range(5):
-        cp = rd.checkpoints / "joint_aia_c2" / f"joint_aia_c2_cv5_fold{k}.pt"
-        cal_p = rd.checkpoints / "joint_aia_c2" / f"joint_aia_c2_cv5_fold{k}_calibration.json"
-        m, _, _, _, _ = load_saved_checkpoint_and_calibrator(cp, cal_p, torch.device("cpu"))
-        assert m.transit_head is not None
-        w = m.transit_head.reg_linear.weight.detach().cpu().numpy().ravel()
-        b = float(m.transit_head.reg_linear.bias.detach().cpu().numpy().ravel()[0])
-        row = {"fold": k, "checkpoint": cp.name, "intercept_b": b}
-        for name, val in zip(RIDGE_FEATURE_NAMES, w):
-            row[name] = float(val)
-        rows.append(row)
-    df_c = pd.DataFrame(rows)
-    df_c.to_csv(rd.tables / "Joint_5fold_7coefficients.csv", index=False, encoding="utf-8")
-    return df_c
 
 
 def build_paper_tables_1_and_2(full_cat: pd.DataFrame, rd: RunDirectories) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -709,7 +679,7 @@ def main() -> None:
         print(f"[Bootstrap] Running {args.n_boot:,}-iteration paired eruption-cluster bootstrap...", flush=True)
         cat_idx = full_cat.set_index("cdaw_id")
         cv_map = {}
-        for lbl, exp_n, _ in CORE_FOUR_MODELS:
+        for lbl, exp_n in CORE_FOUR_MODELS:
             d = pd.read_csv(rd.predictions / f"{exp_n}_5fold_cv.csv")
             for col in full_cat.columns:
                 if col not in d.columns and col != "cdaw_id":

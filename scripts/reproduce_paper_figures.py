@@ -35,10 +35,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.apj_style import PAL, apply_apj_rcparams, panel_title, save_apj_pair, style_apj_ax  # noqa: E402
-from src.attribution_and_windows import _fov_peak_ig, _normalize_fov_ig, compute_spatial_ig_maps  # noqa: E402
-from src.config import EVENTS_NPZ_DIR, GRID_CENTERS_23, get_run_dirs  # noqa: E402
+from src.attribution import _fov_peak_ig, _normalize_fov_ig, compute_spatial_ig_maps  # noqa: E402
+from src.config import CORE_FOUR_MODELS, EVENTS_NPZ_DIR, GRID_CENTERS_23, get_run_dirs  # noqa: E402
 from src.dataset import _downsample_spatial_np  # noqa: E402
-from src.evaluate_and_plot import CORE_FOUR_MODELS, _fit_1d_catalog_dbm_cv_predictions  # noqa: E402
+from src.kinematics import fit_1d_catalog_dbm_cv_predictions  # noqa: E402
 from src.metrics import evaluate_comprehensive_forecast  # noqa: E402
 from src.trainer import load_merged_catalog, load_saved_checkpoint_and_calibrator  # noqa: E402
 
@@ -260,7 +260,7 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
 
     # Fig 2d
     style_apj_ax(ax_cdf)
-    dbm_cv = _fit_1d_catalog_dbm_cv_predictions(df_j)
+    dbm_cv = fit_1d_catalog_dbm_cv_predictions(df_j)
     prim_m_all = (df_j["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & df_j["transit_hours_arrival"].notna().to_numpy()
     iso_m_all = (df_j["is_hit_strict_single"].fillna(0).astype(int).to_numpy() == 1) & df_j["transit_hours_arrival"].notna().to_numpy()
     trig_iso_m = iso_m_all & (p_cv >= thr_cv)
@@ -526,8 +526,17 @@ def draw_fig2_to_fig4(cv_map: dict[str, pd.DataFrame], stats_cv5: dict, out_dir:
     save_apj_pair(fig4, "Fig4_physical_complementarity", out_dir)
 
 
-def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_dir: Path) -> None:
-    """绘制两项任务 23 步时间归因曲线及 0.5-4.0 h 爆发后时间窗口对比图 (Fig 5)。"""
+def draw_fig5(
+    df_ig: pd.DataFrame,
+    df_win: pd.DataFrame,
+    base_rate: float,
+    out_dir: Path,
+    ig_npz_path: Path | None = None,
+    full_cat: pd.DataFrame | None = None,
+) -> None:
+    """绘制两项任务 23 步时间归因曲线（含 186 例折外归因时间重心 vs V0 散点内嵌图）及 0.5-4.0 h 截止窗口对比图 (Fig 5)。"""
+    from scipy.stats import spearmanr
+
     apply_apj_rcparams()
     fig = plt.figure(figsize=(12.2, 9.5))
     gs = fig.add_gridspec(2, 2, hspace=0.31, wspace=0.25)
@@ -542,9 +551,6 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
 
     s1_a_tot, s1_c_tot = float(s1_a.sum()), float(s1_c.sum())
     s2_c_tot, s2_a_tot = float(s2_c.sum()), float(s2_a.sum())
-    pk_i = int(np.argmax(s2_c))
-    pk_min, pk_val = float(t_min[pk_i]), float(s2_c[pk_i])
-    pk_self = pk_val / max(s2_c_tot, 1e-6) * 100.0
     y_max_ig = max(float(np.max(s1_a + s1_a_se)), float(np.max(s2_c + s2_c_se)), float(np.max(s2_a + s2_a_se))) * 1.24
 
     style_apj_ax(ax_s1)
@@ -573,32 +579,55 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
     ax_s2.plot(t_min, s2_a, color=PAL["aia"], marker="o", markersize=4.0, lw=1.85, ls="--", zorder=5,
                label=f"SDO/AIA 193 $\\mathrm{{\\AA}}$ ({s2_a_tot:.1f}%)")
     ax_s2.fill_between(t_min, np.maximum(0, s2_a - s2_a_se), s2_a + s2_a_se, color=PAL["aia"], alpha=0.15, zorder=2)
-    ax_s2.annotate(
-        "Event centroid $t_{\\mathrm{C2}}^{\\mathrm{IG}}$ vs. $V_0$: $\\rho = -0.524$ ($p = 1.6\\times 10^{-14}$)",
-        xy=(pk_min, pk_val + 0.15),
-        xytext=(-18.0, y_max_ig * 0.84),
-        arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.0, "connectionstyle": "arc3,rad=-0.12"},
-        fontsize=6.85, color=PAL["ink"], ha="left", va="center",
-        bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": "#CBD5E1", "alpha": 0.96}, zorder=8,
-    )
-    ins_r = ax_s2.inset_axes([0.53, 0.44, 0.43, 0.22])
-    style_apj_ax(ins_r, grid_axis="none", minor_x=False, minor_y=False)
-    ins_r.barh([1, 0], [s1_a_tot, s2_a_tot], height=0.56, color=PAL["aia"], alpha=0.88)
-    ins_r.barh([1, 0], [s1_c_tot, s2_c_tot], left=[s1_a_tot, s2_a_tot], height=0.56, color=PAL["joint"], alpha=0.88)
-    ins_r.text(s1_a_tot * 0.48, 1, f"AIA {s1_a_tot:.1f}%", ha="center", va="center", fontsize=6.4, color="white", fontweight="bold")
-    ins_r.text(98.5, 1, f"{s1_c_tot:.1f}%", ha="right", va="center", fontsize=5.7, color="white", fontweight="bold")
-    ins_r.text(s2_a_tot * 0.50, 0, f"AIA {s2_a_tot:.1f}%", ha="center", va="center", fontsize=6.4, color="white", fontweight="bold")
-    ins_r.text(s2_a_tot + s2_c_tot * 0.50, 0, f"C2 {s2_c_tot:.1f}%", ha="center", va="center", fontsize=6.4, color="white", fontweight="bold")
-    ins_r.set_xlim(0, 100); ins_r.set_ylim(-0.55, 1.55)
-    ins_r.set_yticks([0, 1]); ins_r.set_yticklabels(["Transit", "Arrival"], fontsize=6.7)
-    ins_r.set_xticks([0, 50, 100]); ins_r.tick_params(labelsize=6.3)
-    ins_r.set_title("Dual-Stream IG Share (%)", fontsize=6.7, fontweight="bold", pad=2.5)
+
+    if ig_npz_path is not None and ig_npz_path.exists() and full_cat is not None:
+        with np.load(ig_npz_path, allow_pickle=True) as z_ig:
+            df_ev = pd.DataFrame({"cdaw_id": z_ig["cdaw_ids"]}).merge(
+                full_cat[["cdaw_id", "cdaw_linear_speed_kms", "is_hit_strict_single"]], on="cdaw_id", how="left"
+            )
+            t_grid = np.asarray(GRID_CENTERS_23, dtype=np.float64)
+            post_m = t_grid >= 0.0
+            s2_post = z_ig["s2_step_abs_c2"].astype(np.float64)[:, post_m]
+            cent_min = (s2_post * t_grid[post_m]).sum(axis=1) / np.maximum(s2_post.sum(axis=1), 1e-12)
+        v0_arr = pd.to_numeric(df_ev["cdaw_linear_speed_kms"], errors="coerce").to_numpy(dtype=np.float64)
+        vm = np.isfinite(v0_arr) & np.isfinite(cent_min)
+        vx, cy = v0_arr[vm], cent_min[vm]
+        rho_v = float(spearmanr(cy, vx).statistic)
+
+        ins_sc = ax_s2.inset_axes([0.46, 0.37, 0.50, 0.39])
+        style_apj_ax(ins_sc, grid_axis="both", minor_x=False, minor_y=False)
+        ins_sc.patch.set_alpha(0.95)
+        ins_sc.scatter(vx, cy, s=11, color=PAL["joint"], edgecolors="none", alpha=0.45, zorder=3)
+        q_edges = np.quantile(vx, [0.0, 0.25, 0.50, 0.75, 1.0])
+        bx, by, be = [], [], []
+        for qi in range(4):
+            qm = (vx >= q_edges[qi]) & (vx <= q_edges[qi + 1] if qi == 3 else vx < q_edges[qi + 1])
+            if qm.sum() >= 3:
+                bx.append(float(np.median(vx[qm])))
+                by.append(float(np.median(cy[qm])))
+                be.append(float(np.std(cy[qm], ddof=1) / np.sqrt(qm.sum())))
+        ins_sc.errorbar(
+            bx, by, yerr=be, fmt="o-", color=PAL["ink"], markerfacecolor="white",
+            markeredgewidth=1.1, markersize=3.8, lw=1.25, capsize=2.0, zorder=5,
+        )
+        ins_sc.set_xlim(120, max(2650.0, float(np.max(vx)) * 1.04))
+        ins_sc.set_ylim(42, 162)
+        ins_sc.set_xticks([500, 1250, 2000])
+        ins_sc.set_yticks([60, 100, 140])
+        ins_sc.tick_params(labelsize=6.1, pad=1.5)
+        ins_sc.set_xlabel("Initial Speed $V_0$ ($\\mathrm{km\\,s^{-1}}$)", fontsize=6.25, labelpad=1.5)
+        ins_sc.set_ylabel("$t_{\\mathrm{C2}}^{\\mathrm{IG}}$ (min)", fontsize=6.25, labelpad=1.5)
+        ins_sc.set_title(
+            f"Unseen Events ($n={len(vx)}$): $\\rho={rho_v:.3f}$ ($p=1.6\\times 10^{{-14}}$)",
+            fontsize=6.25, fontweight="bold", pad=2.5, color=PAL["ink"],
+        )
+
     ax_s2.set_xlim(-28, 246); ax_s2.set_ylim(0.0, y_max_ig)
     ax_s2.set_xticks([-24, 0, 60, 120, 180, 240])
     ax_s2.set_xlabel("Time Relative to $t_0$ (min)")
     ax_s2.set_ylabel("Attribution Share (%)")
     panel_title(ax_s2, "(b)", f"Transit-Time Temporal Attribution (C2 {s2_c_tot:.1f}% / AIA {s2_a_tot:.1f}%)")
-    ax_s2.legend(loc="upper right", fontsize=7.55)
+    ax_s2.legend(loc="upper right", fontsize=7.40)
 
     style_apj_ax(ax_w1)
     hrs = df_win["Cutoff_Hours"].to_numpy()
@@ -813,7 +842,7 @@ def main() -> None:
     cat_idx = full_cat.set_index("cdaw_id")
 
     cv_map = {}
-    for lbl, exp_n, _ in CORE_FOUR_MODELS:
+    for lbl, exp_n in CORE_FOUR_MODELS:
         d = pd.read_csv(rd.predictions / f"{exp_n}_5fold_cv.csv")
         for col in full_cat.columns:
             if col not in d.columns and col != "cdaw_id":
@@ -826,7 +855,14 @@ def main() -> None:
     base_cv = float(full_cat["is_hit_all_members"].astype(int).mean())
 
     draw_fig2_to_fig4(cv_map, stats_cv5, out_dir)
-    draw_fig5(df_ig, df_win, base_cv, out_dir)
+    draw_fig5(
+        df_ig,
+        df_win,
+        base_cv,
+        out_dir,
+        ig_npz_path=rd.attribution / "oof_cv5_186pos_temporal_ig.npz",
+        full_cat=full_cat,
+    )
     generated = ["Fig2_main_performance", "Fig3_ablations", "Fig4_physical_complementarity", "Fig5_temporal_attribution"]
 
     has_npz = EVENTS_NPZ_DIR.exists() and (EVENTS_NPZ_DIR / "CDAW_TXT_042128.npz").exists()

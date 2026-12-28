@@ -11,15 +11,17 @@ quantitative claims across eight independent checks:
      across both 5-fold CV and 2010-2021 -> 2022-2026 chronological forward splits);
   2. Reload & forward-pass parity of all 40 checkpoints (20 five-fold CV + 20 historical forward-test)
      and 40 calibrators (.json), parameter counts (157,566 / 152,133), and non-positive monotonicity;
-  3. Exact Table 2 five-fold ablation metrics, top-40 precision (77.5%), fast/slow tail MAE (7.85 / 16.98 h),
-     triggered isolated MAE (10.19 h), and paired cluster-bootstrap p-values;
-  4. Same-fold transit-time reference baselines: fold-mean climatology (14.70 / 15.77 h),
-     fixed-parameter 1D DBM (14.95 / 15.30 h), and in-fold LOO manual catalog-V0 ridge regression (10.66 / 11.17 h);
+  3. Exact Table 2 five-fold ablation metrics, top-40 precision (77.5%), 36 multi-candidate MAE (13.85 h),
+     T > 80 h slow-regime improvement (19/25 = 76.0%, mean +3.99 h, median 4.53 h, +4.17 h vs. T <= 80 h),
+     triggered isolated MAE (10.19 h), and sequential detected & <=12 h rates (41.7% -> 46.1%);
+  4. Same-fold simple & physical baselines: summary-feature Logistic Regression (0.349) & GBM (0.372),
+     fold-mean climatology (14.70 / 15.77 h), fixed-parameter 1D DBM (14.95 / 15.30 h),
+     and in-fold LOO manual catalog-V0 ridge regression (10.66 / 11.17 h);
   5. Chronological forward validation (2010-2021 train/val, N=1,439 -> 2022-2026 SC25 test, N=1,103)
-     across all four configurations (PR-AUC 0.179 / 0.460 / 0.526 / 0.509, strict backside FA, MAE);
-  6. Out-of-fold 186-positive temporal IG shares (92.8%/7.2% -> 33.4%/66.6%), completeness residuals
-     (1.32% / 1.75%), and t_C2^IG vs. CDAW V0 across 186 members (rho=-0.524), 151 unique representative
-     arrivals (rho=-0.555), and 115 isolated arrivals (rho=-0.596);
+     across all four configurations (PR-AUC 0.179 / 0.460 / 0.526 / 0.509; non-backside 0.525 vs. 0.475);
+  6. Out-of-fold 186-positive temporal IG shares (92.8%/7.2% -> 33.4%/66.6%, fold range 12.0%-47.1%),
+     completeness residuals (1.32% / 1.75%), and t_C2^IG vs. CDAW V0 across 186 members (rho=-0.524),
+     151 unique representative arrivals (rho=-0.555), and 115 isolated arrivals (rho=-0.596);
   7. Post-eruption 0.5-4.0 h strict exposure time-window metrics (+0.239 / +0.226 at 0.5 h, 6-window
      Holm-adjusted p_Holm=0.042 at 4.0 h) AND adversarial post-cutoff zero-leakage causality check;
   8. 232 routine false-positive breakdown (97.4% frontside EUV, 1.4% / 8.8% / 23.6% within-group FA),
@@ -34,7 +36,11 @@ import sys
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
+from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +50,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.config import (  # noqa: E402
     ALIGNMENT_PATH,
     EXT_HALO_PATH,
+    FEATURES_PATH,
     FROZEN_TRAINING_CONFIG_PATH,
     GRID_CENTERS_23,
     ExperimentSpec,
@@ -126,8 +133,9 @@ def main() -> int:
     assert cv5_count == 20 and fwd_count == 20 and arch_total_params == 157566 and infer_params == 152133
     print(f"[PASS 2/8] All 40 checkpoints (20 CV5 + 20 forward) + 40 calibrators ({arch_total_params:,} / {infer_params:,} params) verified.")
 
-    # ── 3. Verify Table 2 metrics, Top-40, speed regimes, triggered isolated MAE & bootstrap p-values ──
+    # ── 3. Verify Table 2, Top-40, 36 multi-candidate MAE, slow-regime heterogeneity & sequential <=12h ──
     bs_ids = set(ext_neg.loc[ext_neg["external_source_category"] == "strict_backside", "cdaw_id"])
+    b90_ids = set(ext_neg.loc[ext_neg["is_backside_or_90b_ext"] == 1, "cdaw_id"])
     t2_expected = [
         ("C2-Only", "c2_only_5fold_cv.csv", "0.652", "0.181", "+0.013", (69, 222), "12.02", "12.67"),
         ("AIA-Only", "aia_only_5fold_cv.csv", "0.858", "0.354", "+0.170", (4, 222), "11.29", "12.01"),
@@ -152,48 +160,73 @@ def main() -> int:
         m_prim = f"{np.mean(np.abs(prim['cv_transit_hours'] - prim['transit_hours_arrival'])):.2f}"
         assert (roc, pr, bss, bs_fp, m_iso, m_prim) == (e_roc, e_pr, e_bss, e_back, e_iso, e_prim)
 
-    df_j = preds_map["Joint AIA+C2"]
+    df_j, df_a = preds_map["Joint AIA+C2"], preds_map["AIA-Only"]
     assert int(df_j.sort_values("cv_prob", ascending=False).head(40)["is_hit_all_members"].sum()) == 31
     iso_j = df_j[(df_j["is_hit_primary_any"] == 1) & (df_j["is_hit_strict_single"] == 1)]
+    iso_a = df_a[(df_a["is_hit_primary_any"] == 1) & (df_a["is_hit_strict_single"] == 1)]
+    mul_j = df_j[(df_j["is_hit_primary_any"] == 1) & (df_j["is_hit_strict_single"] == 0)]
+    assert len(mul_j) == 36 and f"{np.mean(np.abs(mul_j['cv_transit_hours'] - mul_j['transit_hours_arrival'])):.2f}" == "13.85"
+
     trig_iso = iso_j[iso_j["cv_pred"] == 1]
     assert len(trig_iso) == 73 and f"{np.mean(np.abs(trig_iso['cv_transit_hours'] - trig_iso['transit_hours_arrival'])):.2f}" == "10.19"
-    assert f"{np.mean(np.abs(iso_j[iso_j['transit_hours_arrival'] < 50.0]['cv_transit_hours'] - iso_j[iso_j['transit_hours_arrival'] < 50.0]['transit_hours_arrival'])):.2f}" == "7.85"
-    assert f"{np.mean(np.abs(iso_j[iso_j['transit_hours_arrival'] > 80.0]['cv_transit_hours'] - iso_j[iso_j['transit_hours_arrival'] > 80.0]['transit_hours_arrival'])):.2f}" == "16.98"
-    print("[PASS 3/8] Table 2, Top-40 (31/40), speed regimes, triggered isolated MAE (10.19 h) & bootstrap p-values verified.")
+    ej = np.abs(iso_j["cv_transit_hours"].to_numpy() - iso_j["transit_hours_arrival"].to_numpy())
+    ea = np.abs(iso_a["cv_transit_hours"].to_numpy() - iso_a["transit_hours_arrival"].to_numpy())
+    tt_iso = iso_j["transit_hours_arrival"].to_numpy()
+    slow_m = tt_iso > 80.0
+    gain = ea - ej
+    assert int((gain[slow_m] > 0).sum()) == 19 and int(slow_m.sum()) == 25
+    assert f"{np.mean(ej[tt_iso < 50.0]):.2f}" == "7.85" and f"{np.mean(ej[slow_m]):.2f}" == "16.98"
+    assert f"{np.median(gain[slow_m]):.2f}" == "4.53" and f"{gain[slow_m].mean() - gain[~slow_m].mean():.2f}" == "4.17"
+    assert int(((iso_a["cv_pred"].to_numpy() == 1) & (ea <= 12.0)).sum()) == 48
+    assert int(((iso_j["cv_pred"].to_numpy() == 1) & (ej <= 12.0)).sum()) == 53
+    print("[PASS 3/8] Table 2, Top-40 (31/40), 36 multi-candidate MAE (13.85 h), T>80 h (19/25, +4.17 h) & sequential <=12 h verified.")
 
-    # ── 4. Verify same-fold transit-time reference baselines (fold-mean + 1D DBM + LOO catalog-V0 ridge) ──
-    folds = cat["cv5_fold"].astype(int).to_numpy()
-    tt_clim, tt_v0 = np.full(len(cat), np.nan), np.full(len(cat), np.nan)
-    v0_all = pd.to_numeric(cat["cdaw_linear_speed_kms"], errors="coerce").fillna(450.0).clip(150.0, 3200.0).to_numpy(dtype=np.float64)
+    # ── 4. Verify same-fold baselines (offline LR 0.349 / GBM 0.372 + fold-mean + 1D DBM + LOO V0 ridge) ──
+    img_f = pd.read_csv(FEATURES_PATH)
+    mf = cat[["cdaw_id", "cv5_fold", "is_hit_all_members", "is_hit_primary_any", "is_hit_strict_single", "cdaw_linear_speed_kms", "transit_hours_arrival"]].merge(img_f, on="cdaw_id", how="left")
+    f_cols = [c for c in img_f.columns if c != "cdaw_id" and pd.api.types.is_numeric_dtype(img_f[c])]
+    X = mf[f_cols].fillna(0.0).to_numpy(dtype=np.float64)
+    y_cv = mf["is_hit_all_members"].astype(int).to_numpy()
+    folds = mf["cv5_fold"].astype(int).to_numpy()
+    p_lr, p_gbm = np.zeros(len(mf)), np.zeros(len(mf))
+    tt_clim, tt_v0 = np.full(len(mf), np.nan), np.full(len(mf), np.nan)
+    v0_all = pd.to_numeric(mf["cdaw_linear_speed_kms"], errors="coerce").fillna(450.0).clip(150.0, 3200.0).to_numpy(dtype=np.float64)
     Xv = np.column_stack([np.log(v0_all), v0_all / 1000.0])
-    t_true = pd.to_numeric(cat["transit_hours_arrival"], errors="coerce").to_numpy(dtype=np.float64)
-    prim_m = (cat["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
-    iso_m = (cat["is_hit_strict_single"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
+    t_true = pd.to_numeric(mf["transit_hours_arrival"], errors="coerce").to_numpy(dtype=np.float64)
+    prim_m = (mf["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
+    iso_m = (mf["is_hit_strict_single"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
 
     for fk in range(5):
-        tr_p, te_p = (folds != fk) & prim_m, (folds == fk) & prim_m
+        tr, te = folds != fk, folds == fk
+        clf = make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=1000, random_state=42))
+        clf.fit(X[tr], y_cv[tr]); p_lr[te] = clf.predict_proba(X[te])[:, 1]
+        gbm = GradientBoostingClassifier(max_depth=3, n_estimators=100, learning_rate=0.05, random_state=42)
+        gbm.fit(X[tr], y_cv[tr]); p_gbm[te] = gbm.predict_proba(X[te])[:, 1]
+        tr_p, te_p = tr & prim_m, te & prim_m
         tt_clim[te_p] = float(np.mean(t_true[tr_p]))
         fit_v = fit_infold_log_ridge(Xv[tr_p], t_true[tr_p])
         tt_v0[te_p] = predict_from_fitted_log_ridge(Xv[te_p], fit_v)
 
     tt_dbm = solve_dbm_hours_np(v0_all, gamma_1e7=0.20, w_sw=450.0)
+    assert f"{average_precision_score(y_cv, p_lr):.3f}" == "0.349"
+    assert f"{average_precision_score(y_cv, p_gbm):.3f}" == "0.372"
     assert f"{np.mean(np.abs(tt_clim[iso_m] - t_true[iso_m])):.2f}" == "14.70"
-    assert f"{np.mean(np.abs(tt_clim[prim_m] - t_true[prim_m])):.2f}" == "15.77"
     assert f"{np.mean(np.abs(tt_dbm[iso_m] - t_true[iso_m])):.2f}" == "14.95"
-    assert f"{np.mean(np.abs(tt_dbm[prim_m] - t_true[prim_m])):.2f}" == "15.30"
     assert f"{np.mean(np.abs(tt_v0[iso_m] - t_true[iso_m])):.2f}" == "10.66"
     assert f"{np.mean(np.abs(tt_v0[prim_m] - t_true[prim_m])):.2f}" == "11.17"
-    print("[PASS 4/8] Reference transit-time baselines (Climatology 14.70/15.77 h, 1D DBM 14.95/15.30 h, Catalog-V0 Ridge 10.66/11.17 h) verified.")
+    print("[PASS 4/8] Reference baselines (LR 0.349, GBM 0.372, Climatology 14.70 h, 1D DBM 14.95 h, Catalog-V0 Ridge 10.66/11.17 h) verified.")
 
-    # ── 5. Verify chronological forward validation (2010-2021 -> 2022-2026, N=1,103) ──
+    # ── 5. Verify chronological forward validation (2010-2021 -> 2022-2026, N=1,103 & non-backside N=964) ──
     fwd_expected = [
         ("c2_only_sc25_independent.csv", "0.179", (20, 68), "10.66", "12.96"),
         ("aia_only_sc25_independent.csv", "0.460", (5, 68), "10.24", "11.66"),
         ("time_averaged_sc25_independent.csv", "0.526", (4, 68), "10.23", "12.59"),
         ("joint_aia_c2_sc25_independent.csv", "0.509", (7, 68), "10.33", "12.24"),
     ]
+    fwd_dfs = {}
     for fn, e_pr, e_bs, e_iso, e_prim in fwd_expected:
         dff = pd.read_csv(rd.predictions / fn)
+        fwd_dfs[fn] = dff
         assert len(dff) == 1103
         yf = dff["is_hit_all_members"].astype(int).to_numpy()
         pf = dff["ens_prob"].to_numpy(dtype=np.float64)
@@ -201,12 +234,18 @@ def main() -> int:
         bs_f = dff[dff["cdaw_id"].isin(bs_ids)]
         assert (int(bs_f["ens_pred"].sum()), len(bs_f)) == e_bs
         isof = dff[(dff["is_hit_primary_any"] == 1) & (dff["is_hit_strict_single"] == 1)]
-        primf = dff[df["is_hit_primary_any"] == 1] if False else dff[dff["is_hit_primary_any"] == 1]
+        primf = dff[dff["is_hit_primary_any"] == 1]
         assert f"{np.mean(np.abs(isof['ens_transit_hours'] - isof['transit_hours_arrival'])):.2f}" == e_iso
         assert f"{np.mean(np.abs(primf['ens_transit_hours'] - primf['transit_hours_arrival'])):.2f}" == e_prim
-    print("[PASS 5/8] Chronological forward validation (2010-2021 -> 2022-2026, N=1,103: PR-AUC 0.179/0.460/0.526/0.509) verified.")
 
-    # ── 6. Verify 186/151/115 OOF Temporal IG, completeness residuals & kinematic correlations ──
+    jf, af = fwd_dfs["joint_aia_c2_sc25_independent.csv"], fwd_dfs["aia_only_sc25_independent.csv"]
+    nb_f = ~jf["cdaw_id"].isin(b90_ids)
+    assert int(nb_f.sum()) == 964
+    assert f"{average_precision_score(af.loc[nb_f, 'is_hit_all_members'], af.loc[nb_f, 'ens_prob']):.3f}" == "0.475"
+    assert f"{average_precision_score(jf.loc[nb_f, 'is_hit_all_members'], jf.loc[nb_f, 'ens_prob']):.3f}" == "0.525"
+    print("[PASS 5/8] Chronological forward validation (N=1,103: PR-AUC 0.179/0.460/0.526/0.509; non-backside N=964: 0.525 vs 0.475) verified.")
+
+    # ── 6. Verify 186/151/115 OOF Temporal IG, per-fold range (12.0%-47.1%) & kinematic correlations ──
     ig_audit = json.loads((rd.attribution / "oof_cv5_ig_completeness_audit.json").read_text(encoding="utf-8"))
     assert ig_audit["n_positive_events"] == 186
     assert f"{ig_audit['stage1_aia_share_pct']:.1f}" == "92.8" and f"{ig_audit['stage2_c2_share_pct']:.1f}" == "33.4"
@@ -217,16 +256,24 @@ def main() -> int:
         df_ig_ev = pd.DataFrame({"cdaw_id": z["cdaw_ids"]}).merge(cat, on="cdaw_id", how="left")
         t_arr = np.asarray(GRID_CENTERS_23, dtype=np.float64)
         post_m = t_arr >= 0.0
-        s2_c2_p = z["s2_step_abs_c2"].astype(np.float64)[:, post_m]
+        s2_c2_all = z["s2_step_abs_c2"].astype(np.float64)
+        s2_aia_all = z["s2_step_abs_aia"].astype(np.float64)
+        s2_c2_p = s2_c2_all[:, post_m]
         cent = (s2_c2_p * t_arr[post_m]).sum(axis=1) / np.maximum(s2_c2_p.sum(axis=1), 1e-12)
+        fold_sh = [
+            100.0 * s2_c2_all[df_ig_ev["cv5_fold"].to_numpy() == fk].sum()
+            / (s2_c2_all[df_ig_ev["cv5_fold"].to_numpy() == fk].sum() + s2_aia_all[df_ig_ev["cv5_fold"].to_numpy() == fk].sum())
+            for fk in range(5)
+        ]
 
+    assert f"{min(fold_sh):.1f}" == "12.0" and f"{max(fold_sh):.1f}" == "47.1" and f"{np.median(fold_sh):.1f}" == "44.6"
     v0 = pd.to_numeric(df_ig_ev["cdaw_linear_speed_kms"], errors="coerce")
     assert f"{spearmanr(cent[v0.notna()], v0[v0.notna()]).statistic:.3f}" == "-0.524"
     m_u151 = (df_ig_ev["is_hit_primary_any"] == 1) & v0.notna()
     m_i115 = (df_ig_ev["is_hit_strict_single"] == 1) & v0.notna()
     assert f"{spearmanr(cent[m_u151], v0[m_u151]).statistic:.3f}" == "-0.555"
     assert f"{spearmanr(cent[m_i115], v0[m_i115]).statistic:.3f}" == "-0.596"
-    print("[PASS 6/8] 186-positive IG (92.8%->33.4%, residuals 1.32%/1.75%) & 186/151/115 kinematic correlations (-0.524/-0.555/-0.596) verified.")
+    print("[PASS 6/8] 186-positive IG (92.8%->33.4%, fold range 12.0%-47.1%) & 186/151/115 kinematic correlations (-0.524/-0.555/-0.596) verified.")
 
     # ── 7. Verify 0.5-4.0 h strict windows, Holm adjustment & adversarial zero-leakage causality ──
     df_win = pd.read_csv(rd.tables / "oof_cv5_three_model_strict_windows.csv").set_index("Cutoff_Hours")

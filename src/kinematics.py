@@ -7,7 +7,8 @@ non-positive constrained log-transit-time ridge regression utilities (src/kinema
 from __future__ import annotations
 
 import numpy as np
-from scipy.optimize import minimize
+import pandas as pd
+from scipy.optimize import minimize, minimize_scalar
 
 
 def solve_dbm_hours_np(v0_kms: np.ndarray, gamma_1e7: float = 0.20, w_sw: float = 450.0) -> np.ndarray:
@@ -126,3 +127,30 @@ def predict_from_fitted_log_ridge(x_te: np.ndarray, fitted: dict) -> np.ndarray:
     z = np.clip((x64 - fitted["feat_mean"]) / np.maximum(fitted["feat_std"], 1e-4), -8.0, 8.0)
     log_t = float(fitted["base_log"]) + z @ fitted["w_std"] + float(fitted["b_std"])
     return np.clip(np.exp(np.clip(log_t, 2.4, 5.2)), 15.0, 130.0).astype(np.float32)
+
+
+def fit_1d_catalog_dbm_cv_predictions(df_cv: pd.DataFrame) -> np.ndarray:
+    """Out-of-fold 1D analytic DBM baseline calibrated strictly on each outer fold's training split."""
+    preds = np.full(len(df_cv), np.nan, dtype=np.float64)
+    sp_all = pd.to_numeric(df_cv["cdaw_linear_speed_kms"], errors="coerce").fillna(450.0).to_numpy(dtype=np.float64)
+    tt_all = pd.to_numeric(df_cv["transit_hours_arrival"], errors="coerce").to_numpy(dtype=np.float64)
+    prim_all = (df_cv["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(tt_all)
+    folds = df_cv["cv5_fold"].astype(int).to_numpy()
+
+    for f in sorted(np.unique(folds)):
+        te_m = folds == f
+        val_f = (int(f) + 1) % max(int(len(np.unique(folds))), 1)
+        tr_m = (folds != f) & (folds != val_f) & prim_all
+        if tr_m.sum() >= 5:
+            sp_tr, tt_tr = sp_all[tr_m], tt_all[tr_m]
+
+            def _obj(lg: float) -> float:
+                t_hat = solve_dbm_hours_np(sp_tr, gamma_1e7=float(10.0**lg), w_sw=400.0)
+                return float(np.mean(np.abs(t_hat - tt_tr)))
+
+            opt = minimize_scalar(_obj, bounds=(-1.3, 1.3), method="bounded")
+            g_best = float(10.0**opt.x)
+        else:
+            g_best = 0.20
+        preds[te_m] = solve_dbm_hours_np(sp_all[te_m], gamma_1e7=g_best, w_sw=400.0)
+    return preds
