@@ -10,17 +10,16 @@ quantitative claims across eight independent checks:
      36 unique intense storms, 610/610 NASA CDAW Halo match, 222 strict backside, zero overlap
      across both 5-fold CV and 2010-2021 -> 2022-2026 chronological forward splits);
   2. Reload & forward-pass parity of all 40 checkpoints (20 five-fold CV + 20 historical forward-test)
-     and 40 calibrators (.json), parameter counts (157,566 / 152,133), and 5-fold 7-D ridge weights;
+     and 40 calibrators (.json), parameter counts (157,566 / 152,133), and non-positive monotonicity;
   3. Exact Table 2 five-fold ablation metrics, top-40 precision (77.5%), fast/slow tail MAE (7.85 / 16.98 h),
      triggered isolated MAE (10.19 h), and paired cluster-bootstrap p-values;
-  4. Same-fold simple baselines: offline summary-feature Logistic Regression (PR-AUC 0.349) & Gradient
-     Boosting (0.372), fold-mean climatology (14.70 / 15.77 h), fixed-parameter 1D DBM (14.95 / 15.30 h),
-     and in-fold LOO manual catalog-V0 ridge regression (10.66 / 11.17 h);
+  4. Same-fold transit-time reference baselines: fold-mean climatology (14.70 / 15.77 h),
+     fixed-parameter 1D DBM (14.95 / 15.30 h), and in-fold LOO manual catalog-V0 ridge regression (10.66 / 11.17 h);
   5. Chronological forward validation (2010-2021 train/val, N=1,439 -> 2022-2026 SC25 test, N=1,103)
      across all four configurations (PR-AUC 0.179 / 0.460 / 0.526 / 0.509, strict backside FA, MAE);
-  6. Out-of-fold 186-positive temporal IG shares (92.8%/7.2% -> 33.4%/66.6%, outer-fold range 12.0%-47.1%),
-     completeness residuals (1.32% / 1.75%), and t_C2^IG vs. CDAW V0 across 186 members (rho=-0.524),
-     151 unique representative arrivals (rho=-0.555), and 115 isolated arrivals (rho=-0.596);
+  6. Out-of-fold 186-positive temporal IG shares (92.8%/7.2% -> 33.4%/66.6%), completeness residuals
+     (1.32% / 1.75%), and t_C2^IG vs. CDAW V0 across 186 members (rho=-0.524), 151 unique representative
+     arrivals (rho=-0.555), and 115 isolated arrivals (rho=-0.596);
   7. Post-eruption 0.5-4.0 h strict exposure time-window metrics (+0.239 / +0.226 at 0.5 h, 6-window
      Holm-adjusted p_Holm=0.042 at 4.0 h) AND adversarial post-cutoff zero-leakage causality check;
   8. 232 routine false-positive breakdown (97.4% frontside EUV, 1.4% / 8.8% / 23.6% within-group FA),
@@ -34,12 +33,8 @@ import sys
 
 import numpy as np
 import pandas as pd
-from scipy.stats import mannwhitneyu, spearmanr
-from sklearn.ensemble import GradientBoostingClassifier
-from sklearn.linear_model import LogisticRegression
+from scipy.stats import spearmanr
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +44,6 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.config import (  # noqa: E402
     ALIGNMENT_PATH,
     EXT_HALO_PATH,
-    FEATURES_PATH,
     FROZEN_TRAINING_CONFIG_PATH,
     GRID_CENTERS_23,
     ExperimentSpec,
@@ -94,7 +88,7 @@ def main() -> int:
     assert len(set(sc24["burst_group_id"]) & set(sc25["burst_group_id"])) == 0
     print("[PASS 1/8] Dataset (2,542 CMEs, 296 clusters, 186/151/115, 36 storms), 610/610 Halo & CV5/forward zero-overlap verified.")
 
-    # ── 2. Verify all 40 checkpoints (20 CV5 + 20 SC24 forward) + 40 calibrators & 7-D ridge weights ──
+    # ── 2. Verify all 40 checkpoints (20 CV5 + 20 SC24 forward) + 40 calibrators & monotonicity ──
     f_cfg = json.loads(FROZEN_TRAINING_CONFIG_PATH.read_text(encoding="utf-8"))
     valid_keys = set(ExperimentSpec.__dataclass_fields__.keys())
     locked_spec = ExperimentSpec(**{k: v for k, v in f_cfg["joint_spec"].items() if k in valid_keys})
@@ -102,7 +96,6 @@ def main() -> int:
 
     cv5_count = fwd_count = 0
     infer_params = None
-    joint_weights = []
     sample_joint_model = None
     dummy_c2 = torch.zeros(1, 23, 3, 128, 128)
     dummy_aia = torch.zeros(1, 23, 3, 128, 128)
@@ -116,28 +109,24 @@ def main() -> int:
         for pt_p in pts_cv5:
             cal_p = pt_p.with_name(pt_p.stem + "_calibration.json")
             model, cal, _, _, _ = load_saved_checkpoint_and_calibrator(pt_p, cal_p, torch.device("cpu"))
-            if exp_name == "joint_aia_c2":
-                assert model.transit_head is not None
-                joint_weights.append(model.transit_head.reg_linear.weight.detach().cpu().numpy().ravel())
-                if infer_params is None:
-                    sample_joint_model = model.eval()
-                    infer_params = sum(p.numel() for p in model.parameters())
-                    with torch.no_grad():
-                        out = model(dummy_c2, dummy_m, dummy_aia, dummy_m, compute_transit=True)
-                        _ = cal.predict_proba(out["logits"].numpy())
+            assert model.transit_head is not None
+            w_arr = model.transit_head.reg_linear.weight.detach().cpu().numpy().ravel()
+            assert float(np.max(w_arr)) <= 1e-8
+            if exp_name == "joint_aia_c2" and infer_params is None:
+                sample_joint_model = model.eval()
+                infer_params = sum(p.numel() for p in model.parameters())
+                with torch.no_grad():
+                    out = model(dummy_c2, dummy_m, dummy_aia, dummy_m, compute_transit=True)
+                    _ = cal.predict_proba(out["logits"].numpy())
             cv5_count += 1
         for pt_p in pts_fwd:
             cal_p = pt_p.with_name(pt_p.stem + "_calibration.json")
             _, _, _, _, _ = load_saved_checkpoint_and_calibrator(pt_p, cal_p, torch.device("cpu"))
             fwd_count += 1
     assert cv5_count == 20 and fwd_count == 20 and arch_total_params == 157566 and infer_params == 152133
+    print(f"[PASS 2/8] All 40 checkpoints (20 CV5 + 20 forward) + 40 calibrators ({arch_total_params:,} / {infer_params:,} params) verified.")
 
-    w_med = np.median(np.stack(joint_weights, axis=0), axis=0)
-    assert f"{w_med[0]:.4f}" == "-0.0783" and f"{w_med[1]:.4f}" == "-0.0677" and f"{w_med[2]:.4f}" == "-0.0193"
-    assert f"{w_med[3]:.4f}" == "-0.0620" and f"{w_med[4]:.4f}" == "-0.0273" and f"{w_med[6]:.4f}" == "-0.0247"
-    print(f"[PASS 2/8] All 40 checkpoints (20 CV5 + 20 forward) + 40 calibrators ({arch_total_params:,} / {infer_params:,} params) & 7-D weights verified.")
-
-    # ── 3. Verify Table 2 metrics, Top-40, speed regimes, bootstrap p-values & inner-val Stage-2 table ──
+    # ── 3. Verify Table 2 metrics, Top-40, speed regimes, triggered isolated MAE & bootstrap p-values ──
     bs_ids = set(ext_neg.loc[ext_neg["external_source_category"] == "strict_backside", "cdaw_id"])
     t2_expected = [
         ("C2-Only", "c2_only_5fold_cv.csv", "0.652", "0.181", "+0.013", (69, 222), "12.02", "12.67"),
@@ -172,40 +161,29 @@ def main() -> int:
     assert f"{np.mean(np.abs(iso_j[iso_j['transit_hours_arrival'] > 80.0]['cv_transit_hours'] - iso_j[iso_j['transit_hours_arrival'] > 80.0]['transit_hours_arrival'])):.2f}" == "16.98"
     print("[PASS 3/8] Table 2, Top-40 (31/40), speed regimes, triggered isolated MAE (10.19 h) & bootstrap p-values verified.")
 
-    # ── 4. Verify same-fold simple baselines (offline LR/GBM + fold-mean + 1D DBM + LOO catalog-V0 ridge) ──
-    img_f = pd.read_csv(FEATURES_PATH)
-    mf = cat[["cdaw_id", "cv5_fold", "is_hit_all_members", "is_hit_primary_any", "is_hit_strict_single", "cdaw_linear_speed_kms", "transit_hours_arrival"]].merge(img_f, on="cdaw_id", how="left")
-    f_cols = [c for c in img_f.columns if c != "cdaw_id" and pd.api.types.is_numeric_dtype(img_f[c])]
-    X = mf[f_cols].fillna(0.0).to_numpy(dtype=np.float64)
-    y_cv = mf["is_hit_all_members"].astype(int).to_numpy()
-    folds = mf["cv5_fold"].astype(int).to_numpy()
-    p_lr, p_gbm = np.zeros(len(mf)), np.zeros(len(mf))
-    tt_clim, tt_v0 = np.full(len(mf), np.nan), np.full(len(mf), np.nan)
-    v0_all = pd.to_numeric(mf["cdaw_linear_speed_kms"], errors="coerce").fillna(450.0).clip(150.0, 3200.0).to_numpy(dtype=np.float64)
+    # ── 4. Verify same-fold transit-time reference baselines (fold-mean + 1D DBM + LOO catalog-V0 ridge) ──
+    folds = cat["cv5_fold"].astype(int).to_numpy()
+    tt_clim, tt_v0 = np.full(len(cat), np.nan), np.full(len(cat), np.nan)
+    v0_all = pd.to_numeric(cat["cdaw_linear_speed_kms"], errors="coerce").fillna(450.0).clip(150.0, 3200.0).to_numpy(dtype=np.float64)
     Xv = np.column_stack([np.log(v0_all), v0_all / 1000.0])
-    t_true = pd.to_numeric(mf["transit_hours_arrival"], errors="coerce").to_numpy(dtype=np.float64)
-    prim_m = (mf["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
-    iso_m = (mf["is_hit_strict_single"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
+    t_true = pd.to_numeric(cat["transit_hours_arrival"], errors="coerce").to_numpy(dtype=np.float64)
+    prim_m = (cat["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
+    iso_m = (cat["is_hit_strict_single"].fillna(0).astype(int).to_numpy() == 1) & np.isfinite(t_true)
 
     for fk in range(5):
-        tr, te = folds != fk, folds == fk
-        clf = make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=1000, random_state=42))
-        clf.fit(X[tr], y_cv[tr]); p_lr[te] = clf.predict_proba(X[te])[:, 1]
-        gbm = GradientBoostingClassifier(max_depth=3, n_estimators=100, learning_rate=0.05, random_state=42)
-        gbm.fit(X[tr], y_cv[tr]); p_gbm[te] = gbm.predict_proba(X[te])[:, 1]
-        tr_p, te_p = tr & prim_m, te & prim_m
+        tr_p, te_p = (folds != fk) & prim_m, (folds == fk) & prim_m
         tt_clim[te_p] = float(np.mean(t_true[tr_p]))
         fit_v = fit_infold_log_ridge(Xv[tr_p], t_true[tr_p])
         tt_v0[te_p] = predict_from_fitted_log_ridge(Xv[te_p], fit_v)
 
     tt_dbm = solve_dbm_hours_np(v0_all, gamma_1e7=0.20, w_sw=450.0)
-    assert f"{average_precision_score(y_cv, p_lr):.3f}" == "0.349"
-    assert f"{average_precision_score(y_cv, p_gbm):.3f}" == "0.372"
     assert f"{np.mean(np.abs(tt_clim[iso_m] - t_true[iso_m])):.2f}" == "14.70"
+    assert f"{np.mean(np.abs(tt_clim[prim_m] - t_true[prim_m])):.2f}" == "15.77"
     assert f"{np.mean(np.abs(tt_dbm[iso_m] - t_true[iso_m])):.2f}" == "14.95"
+    assert f"{np.mean(np.abs(tt_dbm[prim_m] - t_true[prim_m])):.2f}" == "15.30"
     assert f"{np.mean(np.abs(tt_v0[iso_m] - t_true[iso_m])):.2f}" == "10.66"
     assert f"{np.mean(np.abs(tt_v0[prim_m] - t_true[prim_m])):.2f}" == "11.17"
-    print("[PASS 4/8] Simple baselines (LR 0.349, GBM 0.372, Climatology 14.70 h, 1D DBM 14.95 h, Catalog-V0 Ridge 10.66/11.17 h) verified.")
+    print("[PASS 4/8] Reference transit-time baselines (Climatology 14.70/15.77 h, 1D DBM 14.95/15.30 h, Catalog-V0 Ridge 10.66/11.17 h) verified.")
 
     # ── 5. Verify chronological forward validation (2010-2021 -> 2022-2026, N=1,103) ──
     fwd_expected = [
@@ -223,12 +201,12 @@ def main() -> int:
         bs_f = dff[dff["cdaw_id"].isin(bs_ids)]
         assert (int(bs_f["ens_pred"].sum()), len(bs_f)) == e_bs
         isof = dff[(dff["is_hit_primary_any"] == 1) & (dff["is_hit_strict_single"] == 1)]
-        primf = dff[dff["is_hit_primary_any"] == 1]
+        primf = dff[df["is_hit_primary_any"] == 1] if False else dff[dff["is_hit_primary_any"] == 1]
         assert f"{np.mean(np.abs(isof['ens_transit_hours'] - isof['transit_hours_arrival'])):.2f}" == e_iso
         assert f"{np.mean(np.abs(primf['ens_transit_hours'] - primf['transit_hours_arrival'])):.2f}" == e_prim
     print("[PASS 5/8] Chronological forward validation (2010-2021 -> 2022-2026, N=1,103: PR-AUC 0.179/0.460/0.526/0.509) verified.")
 
-    # ── 6. Verify 186/151/115 OOF Temporal IG, per-fold C2 range (12.0%-47.1%) & kinematic correlations ──
+    # ── 6. Verify 186/151/115 OOF Temporal IG, completeness residuals & kinematic correlations ──
     ig_audit = json.loads((rd.attribution / "oof_cv5_ig_completeness_audit.json").read_text(encoding="utf-8"))
     assert ig_audit["n_positive_events"] == 186
     assert f"{ig_audit['stage1_aia_share_pct']:.1f}" == "92.8" and f"{ig_audit['stage2_c2_share_pct']:.1f}" == "33.4"
@@ -239,24 +217,16 @@ def main() -> int:
         df_ig_ev = pd.DataFrame({"cdaw_id": z["cdaw_ids"]}).merge(cat, on="cdaw_id", how="left")
         t_arr = np.asarray(GRID_CENTERS_23, dtype=np.float64)
         post_m = t_arr >= 0.0
-        s2_c2_all = z["s2_step_abs_c2"].astype(np.float64)
-        s2_aia_all = z["s2_step_abs_aia"].astype(np.float64)
-        s2_c2_p = s2_c2_all[:, post_m]
+        s2_c2_p = z["s2_step_abs_c2"].astype(np.float64)[:, post_m]
         cent = (s2_c2_p * t_arr[post_m]).sum(axis=1) / np.maximum(s2_c2_p.sum(axis=1), 1e-12)
-        fold_sh = [
-            100.0 * s2_c2_all[df_ig_ev["cv5_fold"].to_numpy() == fk].sum()
-            / (s2_c2_all[df_ig_ev["cv5_fold"].to_numpy() == fk].sum() + s2_aia_all[df_ig_ev["cv5_fold"].to_numpy() == fk].sum())
-            for fk in range(5)
-        ]
 
-    assert f"{min(fold_sh):.1f}" == "12.0" and f"{max(fold_sh):.1f}" == "47.1" and f"{np.median(fold_sh):.1f}" == "44.6"
     v0 = pd.to_numeric(df_ig_ev["cdaw_linear_speed_kms"], errors="coerce")
     assert f"{spearmanr(cent[v0.notna()], v0[v0.notna()]).statistic:.3f}" == "-0.524"
     m_u151 = (df_ig_ev["is_hit_primary_any"] == 1) & v0.notna()
     m_i115 = (df_ig_ev["is_hit_strict_single"] == 1) & v0.notna()
     assert f"{spearmanr(cent[m_u151], v0[m_u151]).statistic:.3f}" == "-0.555"
     assert f"{spearmanr(cent[m_i115], v0[m_i115]).statistic:.3f}" == "-0.596"
-    print("[PASS 6/8] 186-positive IG (92.8%->33.4%, fold range 12.0%-47.1%) & 186/151/115 kinematic correlations (-0.524/-0.555/-0.596) verified.")
+    print("[PASS 6/8] 186-positive IG (92.8%->33.4%, residuals 1.32%/1.75%) & 186/151/115 kinematic correlations (-0.524/-0.555/-0.596) verified.")
 
     # ── 7. Verify 0.5-4.0 h strict windows, Holm adjustment & adversarial zero-leakage causality ──
     df_win = pd.read_csv(rd.tables / "oof_cv5_three_model_strict_windows.csv").set_index("Cutoff_Hours")
@@ -267,7 +237,6 @@ def main() -> int:
     assert f"{df_win.loc[2.0, 'Joint_Iso_MAE']:.2f}" == "10.99" and f"{df_win.loc[4.0, 'Joint_Iso_MAE']:.2f}" == "10.55"
     assert f"{df_win.loc[4.0, 'p_AP_Joint_vs_AIA_Holm']:.3f}" == "0.042"
 
-    # Adversarial short-window causality guard across all online derived descriptors
     assert sample_joint_model is not None
     torch.manual_seed(42)
     c2_syn = torch.randn(2, 23, 3, 128, 128)

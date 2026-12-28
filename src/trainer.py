@@ -76,7 +76,7 @@ def build_model_from_spec(spec: ExperimentSpec) -> CoroEvoCast:
         temporal_arch=spec.temporal_arch,
         enable_transit_forecast=True,
         aia_aux_mode=spec.aia_aux_mode,
-        use_stage1_handcrafted_8d=spec.use_stage1_handcrafted_8d,
+        use_c2_fallback_summary=spec.use_c2_fallback_summary,
     )
 
 
@@ -484,7 +484,7 @@ class Trainer:
             "perm_invariant_geom": np.concatenate(geom_l, axis=0).astype(np.float32),
             "stage2_q_raw": np.concatenate(q_raw_l, axis=0).astype(np.float32),
             "stage2_q_loo": np.concatenate(q_loo_l, axis=0).astype(np.float32),
-            "legacy_pred_tt": np.concatenate(tt_pred_l, axis=0).astype(np.float32),
+            "pred_tt": np.concatenate(tt_pred_l, axis=0).astype(np.float32),
             "has_aia": np.concatenate(ha_l, axis=0).astype(np.float32),
             "v_cdaw": pd.to_numeric(df_sub["cdaw_linear_speed_kms"], errors="coerce")
             .fillna(-1.0)
@@ -503,8 +503,8 @@ class Trainer:
         val_df: pd.DataFrame,
         speed_stats: tuple[float, float],
         width_stats: tuple[float, float],
-    ) -> tuple[dict[str, np.ndarray], int]:
-        """在当前训练折拟合第二阶段测时头（支持 C_simple_ridge / E_lean_dbm_ridge / F_legacy_dbm_monotonic）。"""
+    ) -> tuple[dict[str, np.ndarray], int, dict[str, np.ndarray], dict[str, np.ndarray]]:
+        """Fit the 1D drag-constrained log-transit-time regression head strictly inside the training fold."""
         tt_head = model.transit_head
         if tt_head is None or "transit_hours_arrival" not in train_df.columns:
             raise RuntimeError("模型缺少 transit_head 或训练表缺少 transit_hours_arrival 列。")
@@ -610,108 +610,13 @@ class Trainer:
         bun_va["stage2_q_loo"] = bun_va["stage2_q_raw"].copy()
 
         y_tr_h = train_df.loc[prim_mask_tr, "transit_hours_arrival"].to_numpy(dtype=np.float64)
-        prim_mask_va = (val_df["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & val_df[
-            "transit_hours_arrival"
-        ].notna().to_numpy()
-
-        # 先始终拟合完整的 7/6/4 维回归参数（使 legacy_pred_tt 可在特征包中同时导出供 A-F 比选）
         x_tr_raw = bun_tr["stage2_q_loo"][prim_mask_tr].astype(np.float64)
-        f_mean = x_tr_raw.mean(axis=0)
-        f_std = np.maximum(x_tr_raw.std(axis=0), 1e-3)
-        x_tr = np.clip((x_tr_raw - f_mean) / f_std, -8.0, 8.0)
-        y_tr_log = np.log(np.clip(y_tr_h, 12.0, 140.0))
-        base_log = float(np.mean(y_tr_log))
-        y_res_tr = y_tr_log - base_log
-
-        if self.spec.stage2_mode in ("E_lean_dbm_ridge", "E_Lean_DBM_Ridge"):
-            # 精简物理 DBM 单一非正岭回归（去掉 Ridge/Huber 混合与方差放大因子 kappa）
-            fit_e = fit_infold_log_ridge(x_tr_raw, y_tr_h, nonpositive_weights=True)
-            best_w = fit_e["w_std"]
-            best_b = float(fit_e["b_std"])
-            f_mean = fit_e["feat_mean"]
-            f_std = fit_e["feat_std"]
-            base_log = float(fit_e["base_log"])
-        else:
-            # F_legacy_dbm_monotonic（亦在 stage2_mode == C_simple_ridge 时先算好供 A-F 对比归档）
-            x_va = y_va_h = None
-            if int(prim_mask_va.sum()) >= 3:
-                x_va_raw = bun_va["stage2_q_raw"][prim_mask_va].astype(np.float64)
-                x_va = np.clip((x_va_raw - f_mean) / f_std, -8.0, 8.0)
-                y_va_h = val_df.loc[prim_mask_va, "transit_hours_arrival"].to_numpy(dtype=np.float64)
-
-            delta_huber = float(1.35 * max(np.std(y_res_tr), 0.10))
-
-            def _fit_nonpos_convex(
-                x_mat: np.ndarray, y_vec: np.ndarray, kind: str, alpha_l2: float
-            ) -> tuple[np.ndarray, float]:
-                n_s, d_f = x_mat.shape
-                reg_scale = alpha_l2 / max(n_s, 1)
-
-                def _obj_and_grad(params: np.ndarray) -> tuple[float, np.ndarray]:
-                    w_v, b_v = params[:d_f], params[d_f]
-                    r = x_mat @ w_v + b_v - y_vec
-                    if kind == "ridge":
-                        loss_i, g_i = 0.5 * r * r, r / max(n_s, 1)
-                    else:
-                        abs_r = np.abs(r)
-                        quad = abs_r <= delta_huber
-                        loss_i = np.where(quad, 0.5 * r * r, delta_huber * (abs_r - 0.5 * delta_huber))
-                        g_i = np.where(quad, r, delta_huber * np.sign(r)) / max(n_s, 1)
-                    loss = float(np.mean(loss_i)) + 0.5 * reg_scale * float(np.dot(w_v, w_v))
-                    return loss, np.concatenate(
-                        [x_mat.T @ g_i + reg_scale * w_v, np.array([float(np.sum(g_i))], dtype=np.float64)]
-                    )
-
-                init_p = np.zeros(d_f + 1, dtype=np.float64)
-                bounds = [(None, 0.0)] * d_f + [(None, None)]
-                res = minimize(_obj_and_grad, init_p, jac=True, method="L-BFGS-B", bounds=bounds)
-                p_opt = res.x if res.success else init_p
-                return np.minimum(p_opt[:d_f], 0.0), float(p_opt[d_f])
-
-            cands = [
-                ("ridge", 1.5),
-                ("ridge", 4.0),
-                ("ridge", 10.0),
-                ("ridge", 25.0),
-                ("huber", 2.0),
-                ("huber", 8.0),
-                ("huber", 20.0),
-            ]
-            k_sp = min(5, max(2, n_prim_tr // 2))
-            fold_assign = np.zeros(n_prim_tr, dtype=np.int32)
-            fold_assign[np.argsort(y_tr_h)] = np.arange(n_prim_tr) % k_sp
-
-            ws_list, bs_list, scores_cv = [], [], []
-            for kind, alpha in cands:
-                inner_preds = np.full(n_prim_tr, np.exp(base_log), dtype=np.float64)
-                for fk in range(k_sp):
-                    tr_m, va_m = fold_assign != fk, fold_assign == fk
-                    if not np.any(va_m) or tr_m.sum() < 3:
-                        continue
-                    wk, bk = _fit_nonpos_convex(x_tr[tr_m], y_res_tr[tr_m], kind, alpha)
-                    inner_preds[va_m] = np.clip(np.exp(np.clip(base_log + x_tr[va_m] @ wk + bk, 2.4, 5.2)), 15.0, 130.0)
-                inner_mae = float(np.mean(np.abs(inner_preds - y_tr_h)))
-                wf, bf = _fit_nonpos_convex(x_tr, y_res_tr, kind, alpha)
-                ws_list.append(wf)
-                bs_list.append(bf)
-                if x_va is not None and y_va_h is not None:
-                    p_va = np.clip(np.exp(np.clip(base_log + x_va @ wf + bf, 2.4, 5.2)), 15.0, 130.0)
-                    comb_mae = 0.60 * inner_mae + 0.40 * float(np.mean(np.abs(p_va - y_va_h)))
-                else:
-                    comb_mae = inner_mae
-                scores_cv.append(-comb_mae)
-
-            sc_arr = np.asarray(scores_cv, dtype=np.float64)
-            blend_w = np.exp(sc_arr - sc_arr.max())
-            blend_w /= blend_w.sum()
-            best_w = np.sum(np.stack(ws_list, axis=0) * blend_w[:, None], axis=0)
-            best_b = float(np.sum(np.asarray(bs_list) * blend_w))
-
-            pred_res_tr = x_tr @ best_w + best_b
-            kappa = float(np.clip((0.84 * float(np.std(y_tr_log))) / max(float(np.std(pred_res_tr)), 1e-4), 1.0, 1.05))
-            mu_res = float(np.mean(pred_res_tr))
-            best_w = best_w * kappa
-            best_b = mu_res + (best_b - mu_res) * kappa
+        fit_reg = fit_infold_log_ridge(x_tr_raw, y_tr_h, nonpositive_weights=True)
+        best_w = fit_reg["w_std"]
+        best_b = float(fit_reg["b_std"])
+        f_mean = fit_reg["feat_mean"]
+        f_std = fit_reg["feat_std"]
+        base_log = float(fit_reg["base_log"])
 
         tt_head.feat_mean.copy_(torch.from_numpy(f_mean.astype(np.float32)).to(tt_head.feat_mean.device))
         tt_head.feat_std.copy_(torch.from_numpy(f_std.astype(np.float32)).to(tt_head.feat_std.device))
@@ -720,27 +625,12 @@ class Trainer:
             torch.from_numpy(best_w.astype(np.float32)).unsqueeze(0).to(tt_head.reg_linear.weight.device)
         )
         tt_head.reg_linear.bias.data.fill_(best_b)
+        tt_head.use_direct_latent_ridge.fill_(0)
 
-        # 若显式指定 C_simple_ridge，则挂载纯冻结编码隐向量岭回归权重
-        if self.spec.stage2_mode in ("C_simple_ridge", "C_Simple_Ridge"):
-            fit_c = fit_infold_log_ridge(
-                bun_tr["z_concat"][prim_mask_tr],
-                y_tr_h,
-                alphas=(3.0, 10.0, 30.0, 100.0, 300.0, 800.0),
-            )
-            tt_head.direct_latent_w.copy_(
-                torch.from_numpy(fit_c["w_raw"].astype(np.float32)).to(tt_head.direct_latent_w.device)
-            )
-            tt_head.direct_latent_b.fill_(float(fit_c["b_raw"]))
-            tt_head.use_direct_latent_ridge.fill_(1)
-        else:
-            tt_head.use_direct_latent_ridge.fill_(0)
-
-        # 同步用拟合好的 7/6/4 维回归权重计算 legacy_pred_tt 存入特征包供 A-F 对比
         for bun_x in (bun_tr, bun_va):
             qx = np.clip((bun_x["stage2_q_raw"].astype(np.float64) - f_mean) / np.maximum(f_std, 1e-4), -8.0, 8.0)
             lt_x = np.clip(base_log + qx @ best_w + best_b, 2.4, 5.2)
-            bun_x["legacy_pred_tt"] = np.clip(np.exp(lt_x), 15.0, 130.0).astype(np.float32)
+            bun_x["pred_tt"] = np.clip(np.exp(lt_x), 15.0, 130.0).astype(np.float32)
 
         return override_proj_tr, n_prim_tr, bun_tr, bun_va
 
@@ -841,7 +731,7 @@ class Trainer:
             c2_mask = batch["c2_mask"].to(self.device, non_blocking=True)
             with torch.amp.autocast(device_type=self.device.type, enabled=self.use_amp):
                 z_c2 = model.encode_c2(c2_seq, c2_mask)
-                if model.use_stage1_handcrafted_8d:
+                if model.use_c2_fallback_summary:
                     f_8d = model._missing_aia_phys.extract_c2_feats(
                         c2_seq, c2_mask, fast_pool=True, unordered=(model.temporal_arch == "mean_pool")
                     ).to(z_c2.dtype)
@@ -953,7 +843,7 @@ class Trainer:
         use_aia_phys = (self.spec.modality in ("dual", "aia_only")) and (self.spec.aia_aux_mode != "none")
         use_aia_ord = (
             (self.spec.modality in ("dual", "aia_only"))
-            and (self.spec.aia_aux_mode == "legacy_order")
+            and (self.spec.aia_aux_mode == "temporal_order")
             and (self.spec.temporal_arch != "mean_pool")
         )
         model.has_trained_c2_aux.fill_(1 if use_c2_aux else 0)
@@ -1286,13 +1176,13 @@ def load_saved_checkpoint_and_calibrator(
         raise FileNotFoundError(f"缺少配套校准 JSON 文件: {cal_path}")
 
     payload = torch.load(ckpt_path, map_location=device, weights_only=False)
-    raw_sp = payload.get("spec", {})
+    raw_sp = dict(payload.get("spec", {}))
+    if "use_stage1_handcrafted_8d" in raw_sp and "use_c2_fallback_summary" not in raw_sp:
+        raw_sp["use_c2_fallback_summary"] = raw_sp.pop("use_stage1_handcrafted_8d")
+    if raw_sp.get("aia_aux_mode") not in ("none", "unordered_disk_amp", "temporal_order"):
+        raw_sp["aia_aux_mode"] = "temporal_order"
+    raw_sp["stage2_mode"] = "drag_constrained_ridge"
     valid_fields = {k: v for k, v in raw_sp.items() if k in ExperimentSpec.__dataclass_fields__}
-    # 兼容服务器 v11 权重命名 ('coro_evo_cast_main' / 'single_aia_only' / 'single_c2_only')
-    if "aia_aux_mode" not in valid_fields:
-        valid_fields["aia_aux_mode"] = "legacy_order"
-    if "stage2_mode" not in valid_fields:
-        valid_fields["stage2_mode"] = "F_legacy_dbm_monotonic"
 
     spec = ExperimentSpec(**valid_fields)
     cal = ValCalibrator.load_json(cal_path)
@@ -1621,59 +1511,6 @@ def train_historical_sc24_only(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return summary
-
-
-def apply_locked_stage2_to_saved_sc24_models(
-    exp_name: str,
-    selected_stage2_scheme: str,
-    sc24_df: pd.DataFrame,
-    run_id: str = "formal_final",
-    seeds: tuple[int, ...] = DEFAULT_SEEDS,
-) -> None:
-    """当阶段 2B 锁定的第二阶段方案（如 C_Simple_Ridge 或 E_Lean_DBM_Ridge）与初始保存不同时，仅用各训练折冻结特征无泄漏更新回归头缓冲区。"""
-    run_dirs = get_run_dirs(run_id, create=False)
-    ckpt_dir = run_dirs.checkpoints / exp_name
-    cat_idx = sc24_df.set_index("cdaw_id")
-
-    for s_idx, seed in enumerate(seeds):
-        v_fold = s_idx % 5
-        run_tag = f"{exp_name}_sc24_s{seed}_f{v_fold}"
-        cp = ckpt_dir / f"{run_tag}.pt"
-        fdir = run_dirs.features / exp_name / f"sc24_fold{v_fold}_s{seed}"
-        if not cp.exists() or not fdir.exists():
-            raise FileNotFoundError(f"缺少阶段 2A 存档或折内特征: {cp} / {fdir}")
-
-        payload = torch.load(cp, map_location="cpu", weights_only=False)
-        sd = payload["state_dict"]
-        tr_npz = np.load(fdir / "train_features.npz")
-        tr_ids = pd.read_csv(fdir / "train_event_ids.csv")["cdaw_id"].astype(str).tolist()
-        tr_meta = cat_idx.loc[tr_ids].reset_index()
-        m_tr = (tr_meta["is_hit_primary_any"].fillna(0).astype(int).to_numpy() == 1) & tr_meta[
-            "transit_hours_arrival"
-        ].notna().to_numpy()
-        y_tr = tr_meta.loc[m_tr, "transit_hours_arrival"].to_numpy(dtype=np.float64)
-
-        if selected_stage2_scheme in ("C_Simple_Ridge", "C_simple_ridge"):
-            fit_c = fit_infold_log_ridge(
-                tr_npz["z_concat"][m_tr], y_tr, alphas=(3.0, 10.0, 30.0, 100.0, 300.0, 800.0)
-            )
-            sd["transit_head.use_direct_latent_ridge"] = torch.tensor(1, dtype=torch.uint8)
-            sd["transit_head.direct_latent_w"] = torch.from_numpy(fit_c["w_raw"].astype(np.float32))
-            sd["transit_head.direct_latent_b"] = torch.tensor(float(fit_c["b_raw"]), dtype=torch.float32)
-        elif selected_stage2_scheme in ("E_Lean_DBM_Ridge", "E_lean_dbm_ridge"):
-            fit_e = fit_infold_log_ridge(tr_npz["stage2_q_loo"][m_tr], y_tr, nonpositive_weights=True)
-            sd["transit_head.use_direct_latent_ridge"] = torch.tensor(0, dtype=torch.uint8)
-            sd["transit_head.feat_mean"] = torch.from_numpy(fit_e["feat_mean"].astype(np.float32))
-            sd["transit_head.feat_std"] = torch.from_numpy(fit_e["feat_std"].astype(np.float32))
-            sd["transit_head.base_log_hours"] = torch.tensor(float(fit_e["base_log"]), dtype=torch.float32)
-            sd["transit_head.reg_linear.weight"] = torch.from_numpy(fit_e["w_std"].astype(np.float32)).unsqueeze(0)
-            sd["transit_head.reg_linear.bias"] = torch.tensor([float(fit_e["b_std"])], dtype=torch.float32)
-        else:
-            sd["transit_head.use_direct_latent_ridge"] = torch.tensor(0, dtype=torch.uint8)
-
-        payload["spec"]["stage2_mode"] = selected_stage2_scheme
-        payload["state_dict"] = sd
-        torch.save(payload, cp)
 
 
 def evaluate_chronological_sc25_once(

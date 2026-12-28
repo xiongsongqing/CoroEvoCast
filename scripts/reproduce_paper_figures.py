@@ -574,12 +574,12 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
                label=f"SDO/AIA 193 $\\mathrm{{\\AA}}$ ({s2_a_tot:.1f}%)")
     ax_s2.fill_between(t_min, np.maximum(0, s2_a - s2_a_se), s2_a + s2_a_se, color=PAL["aia"], alpha=0.15, zorder=2)
     ax_s2.annotate(
-        f"Step Max at $t_0 {int(pk_min):+d}\\,\\mathrm{{min}}$ (early/mid boundary, {pk_val:.1f}%)\nEvent centroid $t_{{\\mathrm{{C2}}}}^{{\\mathrm{{IG}}}}$ tracks $V_0$ ($\\rho = -0.524$)",
+        "Event centroid $t_{\\mathrm{C2}}^{\\mathrm{IG}}$ vs. $V_0$: $\\rho = -0.524$ ($p = 1.6\\times 10^{-14}$)",
         xy=(pk_min, pk_val + 0.15),
-        xytext=(-18.0, y_max_ig * 0.81),
+        xytext=(-18.0, y_max_ig * 0.84),
         arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 1.0, "connectionstyle": "arc3,rad=-0.12"},
-        fontsize=6.75, color=PAL["ink"], ha="left", va="center",
-        bbox={"boxstyle": "round,pad=0.22", "facecolor": "white", "edgecolor": "#CBD5E1", "alpha": 0.96}, zorder=8,
+        fontsize=6.85, color=PAL["ink"], ha="left", va="center",
+        bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": "#CBD5E1", "alpha": 0.96}, zorder=8,
     )
     ins_r = ax_s2.inset_axes([0.53, 0.44, 0.43, 0.22])
     style_apj_ax(ins_r, grid_axis="none", minor_x=False, minor_y=False)
@@ -592,12 +592,12 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
     ins_r.set_xlim(0, 100); ins_r.set_ylim(-0.55, 1.55)
     ins_r.set_yticks([0, 1]); ins_r.set_yticklabels(["Transit", "Arrival"], fontsize=6.7)
     ins_r.set_xticks([0, 50, 100]); ins_r.tick_params(labelsize=6.3)
-    ins_r.set_title("Encoder IG Share (%)", fontsize=6.7, fontweight="bold", pad=2.5)
+    ins_r.set_title("Dual-Stream IG Share (%)", fontsize=6.7, fontweight="bold", pad=2.5)
     ax_s2.set_xlim(-28, 246); ax_s2.set_ylim(0.0, y_max_ig)
     ax_s2.set_xticks([-24, 0, 60, 120, 180, 240])
     ax_s2.set_xlabel("Time Relative to $t_0$ (min)")
     ax_s2.set_ylabel("Attribution Share (%)")
-    panel_title(ax_s2, "(b)", f"Transit-Time Encoder IG (C2 {s2_c_tot:.1f}% / AIA {s2_a_tot:.1f}%)")
+    panel_title(ax_s2, "(b)", f"Transit-Time Temporal Attribution (C2 {s2_c_tot:.1f}% / AIA {s2_a_tot:.1f}%)")
     ax_s2.legend(loc="upper right", fontsize=7.55)
 
     style_apj_ax(ax_w1)
@@ -618,11 +618,11 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
         if pv < 0.05:
             ax_w1.text(hi, aj + 0.016, "*", ha="center", va="bottom", fontsize=10.5, fontweight="bold", color=PAL["joint_dark"], zorder=9)
     ax_w1.annotate(
-        f"$1.5\\,\\mathrm{{h}}$ Joint ({ap_j[2]:.3f}) vs. $1.5\\,\\mathrm{{h}}$ AIA ({ap_a[2]:.3f}, $p=0.024$)\nApproaches $4.0\\,\\mathrm{{h}}$ AIA ({ap_a[-1]:.3f}); * $p<0.05$ vs. same-window AIA",
+        f"$1.5\\,\\mathrm{{h}}$ Joint: PR-AUC = {ap_j[2]:.3f} (* $p<0.05$ vs. same-window AIA)",
         xy=(1.5, ap_j[2] + 0.008),
         xytext=(0.45, 0.515),
         arrowprops={"arrowstyle": "->", "color": PAL["joint_dark"], "lw": 0.95, "connectionstyle": "arc3,rad=-0.10"},
-        fontsize=6.85, color=PAL["joint_dark"], ha="left", va="center",
+        fontsize=6.9, color=PAL["joint_dark"], ha="left", va="center",
         bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": "#FDBA74", "alpha": 0.96}, zorder=9,
     )
     ax_w1.set_xticks([0.5, 1.0, 1.5, 2.0, 3.0, 4.0]); ax_w1.set_xlim(0.30, 4.20); ax_w1.set_ylim(0.0, 0.57)
@@ -644,11 +644,11 @@ def draw_fig5(df_ig: pd.DataFrame, df_win: pd.DataFrame, base_rate: float, out_d
                label=f"C2-Only ($0.5\\,\\mathrm{{h}}$: {mc[0]:.2f} h $\\rightarrow$ $4.0\\,\\mathrm{{h}}$: {mc[-1]:.2f} h)")
     ax_w2.axvline(2.0, color=PAL["teal"], ls="--", lw=0.95, alpha=0.65, zorder=1)
     ax_w2.annotate(
-        f"$2.0\\,\\mathrm{{h}}$ Joint ({mj[3]:.2f} h): $-1.04\\,\\mathrm{{h}}$ vs. $2.0\\,\\mathrm{{h}}$ AIA ($p=0.016$)\nApproaches $4.0\\,\\mathrm{{h}}$ AIA ({ma[-1]:.2f} h) & $4.0\\,\\mathrm{{h}}$ C2 ({mc[-1]:.2f} h)",
+        f"$2.0\\,\\mathrm{{h}}$ Joint: MAE = {mj[3]:.2f} h ($-1.04\\,\\mathrm{{h}}$ vs. $2.0\\,\\mathrm{{h}}$ AIA, $p=0.016$)",
         xy=(2.0, mj[3] - 0.08),
-        xytext=(1.52, 9.52),
+        xytext=(1.22, 9.52),
         arrowprops={"arrowstyle": "->", "color": PAL["teal"], "lw": 0.95, "connectionstyle": "arc3,rad=-0.10"},
-        fontsize=6.7, color=PAL["teal"], ha="left", va="center",
+        fontsize=6.8, color=PAL["teal"], ha="left", va="center",
         bbox={"boxstyle": "round,pad=0.20", "facecolor": "white", "edgecolor": PAL["teal"], "lw": 0.9, "alpha": 0.96}, zorder=9,
     )
     ax_w2.set_xticks([0.5, 1.0, 1.5, 2.0, 3.0, 4.0]); ax_w2.set_xlim(0.30, 4.20); ax_w2.set_ylim(8.9, 15.2)

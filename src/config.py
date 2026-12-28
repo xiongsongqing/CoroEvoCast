@@ -124,12 +124,12 @@ class ExperimentSpec:
     frame_drop_min: float = 0.10
     frame_drop_max: float = 0.20
 
-    # 模块化先试后定开关
-    use_stage1_handcrafted_8d: bool = True
+    # Model & validation options
+    use_c2_fallback_summary: bool = True
     c2_aux_enabled: bool = True
     aia_aux_mode: str = "unordered_disk_amp"
     threshold_mode: str = "discrete_tss_hss"
-    stage2_mode: str = "E_Lean_DBM_Ridge"
+    stage2_mode: str = "drag_constrained_ridge"
     window_cutoff_pad: str = "zero_mask"
 
     # 训练预算（4组严格一致）
@@ -144,10 +144,10 @@ class ExperimentSpec:
 
 
 def build_four_core_specs(
-    use_stage1_handcrafted_8d: bool = True,
+    use_c2_fallback_summary: bool = True,
     aia_aux_mode: str = "unordered_disk_amp",
     threshold_mode: str = "discrete_tss_hss",
-    stage2_mode: str = "E_Lean_DBM_Ridge",
+    stage2_mode: str = "drag_constrained_ridge",
     window_cutoff_pad: str = "zero_mask",
     pretrain_epochs: int = 14,
     finetune_epochs: int = 28,
@@ -160,7 +160,7 @@ def build_four_core_specs(
 ) -> list[tuple[str, ExperimentSpec]]:
     """生成训练预算、输入定义与辅助监督完全公平对齐的四组核心模型配置。"""
     common = dict(
-        use_stage1_handcrafted_8d=use_stage1_handcrafted_8d,
+        use_c2_fallback_summary=use_c2_fallback_summary,
         aia_aux_mode=aia_aux_mode,
         threshold_mode=threshold_mode,
         stage2_mode=stage2_mode,

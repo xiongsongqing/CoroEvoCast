@@ -373,7 +373,7 @@ class TestDataAndResultTrustworthiness:
             p2 = cal_rel.predict_proba(o2["logits"].numpy())
             assert np.max(np.abs(p1 - p2)) == 0.0
 
-    def test_zero_hardcoded_legacy_numbers_and_dynamic_table_response(self) -> None:
+    def test_zero_hardcoded_metric_numbers_and_dynamic_table_response(self) -> None:
         banned_literals = {"10.37", "87.7", "51.9", "0.414", "0.509", "ARCHIVED_PREDICTIONS_DIR", "ARCHIVED_TABLES_DIR"}
         for fname in ("evaluate_and_plot.py", "attribution_and_windows.py"):
             src_txt = (PROJECT_ROOT / "src" / fname).read_text(encoding="utf-8")

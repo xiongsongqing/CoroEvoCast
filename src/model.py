@@ -454,7 +454,7 @@ class CoroEvoCast(nn.Module):
         temporal_arch: str = "causal_tcn",
         enable_transit_forecast: bool = True,
         aia_aux_mode: str = "unordered_disk_amp",
-        use_stage1_handcrafted_8d: bool = True,
+        use_c2_fallback_summary: bool = True,
     ) -> None:
         super().__init__()
         self.modality = modality
@@ -462,7 +462,7 @@ class CoroEvoCast(nn.Module):
         self.temporal_arch = temporal_arch
         self.enable_transit_forecast = bool(enable_transit_forecast)
         self.aia_aux_mode = aia_aux_mode
-        self.use_stage1_handcrafted_8d = bool(use_stage1_handcrafted_8d)
+        self.use_c2_fallback_summary = bool(use_c2_fallback_summary)
 
         if modality in ("dual", "c2_only"):
             self.c2_spatial: FrameEncoder2D | None = FrameEncoder2D(in_channels=3, embed_dim=embed_dim)
@@ -484,7 +484,7 @@ class CoroEvoCast(nn.Module):
             )
             self.aia_order_head: nn.Module | None = (
                 nn.Sequential(nn.Linear(z_dim, 32), nn.GELU(), nn.Linear(32, 1))
-                if (aia_aux_mode == "legacy_order" and temporal_arch != "mean_pool")
+                if (aia_aux_mode == "temporal_order" and temporal_arch != "mean_pool")
                 else None
             )
         else:
@@ -558,7 +558,7 @@ class CoroEvoCast(nn.Module):
 
         if not self.training and self.modality == "dual" and z_c2 is not None and self.c2_missing_aia_head is not None and self._missing_aia_phys is not None and bool(torch.any(r_aia <= 1e-6)):
             c2_kin_2d = self.predict_c2_kinematics(z_c2).to(z_c2.dtype) if (bool(self.has_trained_c2_aux.item()) and self.c2_aux_head is not None) else z_c2.new_zeros((z_c2.size(0), 2))
-            f_c2_8d = self._missing_aia_phys.extract_c2_feats(c2_seq, c2_mask, fast_pool=True, unordered=(self.temporal_arch == "mean_pool")).to(z_c2.dtype) if (c2_seq is not None and self.use_stage1_handcrafted_8d) else z_c2.new_zeros((z_c2.size(0), 8))
+            f_c2_8d = self._missing_aia_phys.extract_c2_feats(c2_seq, c2_mask, fast_pool=True, unordered=(self.temporal_arch == "mean_pool")).to(z_c2.dtype) if (c2_seq is not None and self.use_c2_fallback_summary) else z_c2.new_zeros((z_c2.size(0), 8))
             fb_raw = self.c2_missing_aia_head(torch.cat([z_c2, f_c2_8d, c2_kin_2d], dim=-1)).squeeze(-1)
             fb_aligned = fb_raw * self.missing_aia_logit_scale.to(fb_raw.dtype) + self.missing_aia_logit_shift.to(fb_raw.dtype)
             has_aia_1d = (r_aia > 1e-6).to(main_logits.dtype)

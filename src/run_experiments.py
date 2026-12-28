@@ -42,9 +42,9 @@ def parse_args() -> argparse.Namespace:
         default="joint_aia_c2,c2_only,aia_only,time_averaged",
         help="Comma-separated list of model exp_names to train.",
     )
-    p.add_argument("--aia-aux-mode", type=str, default="legacy_order", choices=["none", "unordered_disk_amp", "legacy_order"])
-    p.add_argument("--stage2-mode", type=str, default="E_Lean_DBM_Ridge")
-    p.add_argument("--no-stage1-8d", action="store_true")
+    p.add_argument("--aia-aux-mode", type=str, default="temporal_order", choices=["none", "unordered_disk_amp", "temporal_order"])
+    p.add_argument("--stage2-mode", type=str, default="drag_constrained_ridge")
+    p.add_argument("--no-c2-fallback-summary", action="store_true")
     p.add_argument("--threshold-mode", type=str, default="discrete_tss_hss", choices=["discrete_tss_hss", "smooth_prior_reg"])
     p.add_argument("--window-cutoff-pad", type=str, default="zero_mask", choices=["causal_zoh", "zero_mask"])
     p.add_argument("--pretrain-epochs", type=int, default=14)
@@ -59,7 +59,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def _resolve_specs(args: argparse.Namespace) -> list[tuple[str, ExperimentSpec]]:
-    use_8d = not args.no_stage1_8d
+    use_fb_sum = not args.no_c2_fallback_summary
     aia_aux = args.aia_aux_mode
     thr_mode = args.threshold_mode
     s2_mode = args.stage2_mode
@@ -71,7 +71,7 @@ def _resolve_specs(args: argparse.Namespace) -> list[tuple[str, ExperimentSpec]]
     if args.use_frozen_config and FROZEN_TRAINING_CONFIG_PATH.exists():
         f_cfg = json.loads(FROZEN_TRAINING_CONFIG_PATH.read_text(encoding="utf-8"))
         js = f_cfg.get("joint_spec", {})
-        use_8d = bool(js.get("use_stage1_handcrafted_8d", use_8d))
+        use_fb_sum = bool(js.get("use_c2_fallback_summary", use_fb_sum))
         aia_aux = str(js.get("aia_aux_mode", aia_aux))
         thr_mode = str(js.get("threshold_mode", thr_mode))
         s2_mode = str(js.get("stage2_mode", s2_mode))
@@ -81,7 +81,7 @@ def _resolve_specs(args: argparse.Namespace) -> list[tuple[str, ExperimentSpec]]
         pat = int(js.get("patience", pat))
 
     all_four = build_four_core_specs(
-        use_stage1_handcrafted_8d=use_8d,
+        use_c2_fallback_summary=use_fb_sum,
         aia_aux_mode=aia_aux,
         threshold_mode=thr_mode,
         stage2_mode=s2_mode,

@@ -10,7 +10,6 @@
        5 个 Joint 五折权重 (.pt) 与 oof_cv5_186pos_temporal_ig.npz 生成：
        * output/<run_id>/tables/Table1_Dataset_Summary.csv
        * output/<run_id>/tables/Table2_Ablation_Comparison.csv
-       * output/<run_id>/tables/Joint_5fold_7coefficients.csv
        * output/<run_id>/attribution/oof_cv5_kinematic_correlations.json
        * (传入 --recompute-bootstrap 时) output/<run_id>/statistics/cv5_paired_bootstrap_summary.json
   2. --mode full (需本地 data/events_npz/ 或环境变量 CORO_EVENTS_NPZ_DIR):
@@ -702,11 +701,9 @@ def main() -> None:
         df_win = run_oof_cv5_strict_windows(full_cat, rd, device, pad_mode="zero_mask")
         print(df_win[["Cutoff_Label", "Joint_AP", "AIA_AP", "C2_AP", "Joint_Iso_MAE", "AIA_Iso_MAE", "C2_Iso_MAE"]].to_string(index=False), flush=True)
 
-    print("[Tables & Weights] Building Table 1, Table 2, and 5-fold standardized ridge weights...", flush=True)
+    print("[Tables] Building Table 1 and Table 2...", flush=True)
     df_t1, df_t2 = build_paper_tables_1_and_2(full_cat, rd)
-    df_coef = extract_5fold_ridge_coefficients(rd)
     print(df_t2.to_string(index=False), flush=True)
-    print(f"  -> 5-fold ridge medians: C2_DBM={df_coef['C2_DBM_Scale_Proj'].median():.4f}, AIA_DBM={df_coef['AIA_DBM_Scale_Proj'].median():.4f}", flush=True)
 
     if args.recompute_bootstrap or args.mode == "full" or not (rd.statistics / "cv5_paired_bootstrap_summary.json").exists():
         print(f"[Bootstrap] Running {args.n_boot:,}-iteration paired eruption-cluster bootstrap...", flush=True)

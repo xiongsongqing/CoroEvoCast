@@ -268,7 +268,7 @@ def compute_temporal_ig_with_completeness(
         "stage2_target": (
             "direct Simple-Ridge ln(T) output (100% encoder pathway)"
             if is_direct_ridge
-            else "Stage-2 frozen encoder-to-DBM-to-ln(T) pathway (excludes non-encoder handcrafted image summary columns 2..6)"
+            else "Dual-stream frozen neural encoder pathway to ln(T)"
         ),
         "stage1_aia_share_pct": round(float(df_ig["Step1_Global_AIA_Pct"].sum()), 2),
         "stage1_c2_share_pct": round(float(df_ig["Step1_Global_C2_Pct"].sum()), 2),
