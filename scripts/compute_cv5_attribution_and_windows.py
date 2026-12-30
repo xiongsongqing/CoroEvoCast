@@ -47,7 +47,7 @@ from src.config import (  # noqa: E402
     get_run_dirs,
 )
 from src.dataset import CMESequenceDataset, apply_strict_exposure_cutoff_batch  # noqa: E402
-from src.metrics import compute_regression_subset_metrics, evaluate_comprehensive_forecast  # noqa: E402
+from src.metrics import evaluate_comprehensive_forecast, evaluate_transit_and_two_stage_forecast  # noqa: E402
 from src.trainer import load_merged_catalog, load_saved_checkpoint_and_calibrator  # noqa: E402
 
 
@@ -492,8 +492,11 @@ def run_oof_cv5_strict_windows(
         is_train=False,
         speed_mean_std=models_by_exp["joint_aia_c2"][0][3],
         width_mean_std=models_by_exp["joint_aia_c2"][0][4],
-        preload_in_ram=False,
+        preload_in_ram=True,
     )
+    pool = ds_all._packed_pool
+    assert pool is not None and ds_all._pool_row_indices is not None
+    p_rows = ds_all._pool_row_indices
     n_tot = len(full_cat)
     folds = full_cat["cv5_fold"].astype(int).to_numpy()
     y_all = full_cat["is_hit_all_members"].astype(int).to_numpy()
@@ -508,15 +511,16 @@ def run_oof_cv5_strict_windows(
 
         for fk in range(5):
             idx_f = np.where(folds == fk)[0]
-            for b0 in range(0, len(idx_f), 32):
-                b_ids = idx_f[b0 : b0 + 32]
-                c2_b = torch.stack([ds_all[int(i)]["c2_seq"] for i in b_ids], dim=0).to(device)
-                cm_b = torch.stack([ds_all[int(i)]["c2_mask"] for i in b_ids], dim=0).to(device)
-                c2_dt = torch.stack([ds_all[int(i)]["c2_dt_min"] for i in b_ids], dim=0).to(device)
-                aia_b = torch.stack([ds_all[int(i)]["aia_seq"] for i in b_ids], dim=0).to(device)
-                am_b = torch.stack([ds_all[int(i)]["aia_mask"] for i in b_ids], dim=0).to(device)
-                aia_dt = torch.stack([ds_all[int(i)]["aia_dt_min"] for i in b_ids], dim=0).to(device)
-                hb_b = torch.stack([ds_all[int(i)]["has_base"] for i in b_ids], dim=0).to(device)
+            for b0 in range(0, len(idx_f), 64):
+                b_ids = idx_f[b0 : b0 + 64]
+                pr = p_rows[torch.from_numpy(b_ids).long()]
+                c2_b = pool["c2_seq"][pr].to(device=device, dtype=torch.float32)
+                cm_b = pool["c2_mask"][pr].to(device=device, dtype=torch.float32)
+                c2_dt = pool["c2_dt_min"][pr].to(device=device, dtype=torch.float32)
+                aia_b = pool["aia_seq"][pr].to(device=device, dtype=torch.float32)
+                am_b = pool["aia_mask"][pr].to(device=device, dtype=torch.float32)
+                aia_dt = pool["aia_dt_min"][pr].to(device=device, dtype=torch.float32)
+                hb_b = pool["has_base"][pr].to(device=device, dtype=torch.float32)
 
                 c2_c, cm_c, aia_c, am_c, meta = apply_strict_exposure_cutoff_batch(
                     c2_b, cm_b, c2_dt, aia_b, am_b, aia_dt, hb_b, cutoff_min=cutoff, pad_mode=pad_mode
@@ -559,10 +563,10 @@ def run_oof_cv5_strict_windows(
                 f_iso_a.append(float(np.mean(np.abs(ta[mfi] - tt_f))))
                 f_iso_c.append(float(np.mean(np.abs(tc[mfi] - tt_f))))
 
-        m_reg_j_full = compute_regression_subset_metrics(full_cat, probs["joint_aia_c2"], trans["joint_aia_c2"])
-        m_reg_j = compute_regression_subset_metrics(sub, pj, tj)
-        m_reg_a = compute_regression_subset_metrics(sub, pa, ta)
-        m_reg_c = compute_regression_subset_metrics(sub, pc, tc)
+        m_reg_j_full = evaluate_transit_and_two_stage_forecast(full_cat, probs["joint_aia_c2"], 0.20, trans["joint_aia_c2"])
+        m_reg_j = evaluate_transit_and_two_stage_forecast(sub, pj, 0.20, tj)
+        m_reg_a = evaluate_transit_and_two_stage_forecast(sub, pa, 0.20, ta)
+        m_reg_c = evaluate_transit_and_two_stage_forecast(sub, pc, 0.20, tc)
 
         iso_m = (sub["is_hit_strict_single"].to_numpy() == 1) & sub["transit_hours_arrival"].notna().to_numpy()
         prim_m = (sub["is_hit_primary_any"].to_numpy() == 1) & sub["transit_hours_arrival"].notna().to_numpy()
@@ -639,6 +643,17 @@ def run_oof_cv5_strict_windows(
         })
 
     df_win = pd.DataFrame(rows)
+    # Compute 6-window Holm-Bonferroni step-down adjusted p-values for Joint vs. AIA-Only PR-AUC
+    raw_p = df_win["p_AP_Joint_vs_AIA"].to_numpy(dtype=np.float64)
+    m_win = len(raw_p)
+    order = np.argsort(raw_p)
+    holm = np.empty(m_win, dtype=np.float64)
+    running_max = 0.0
+    for rank_i, idx_i in enumerate(order):
+        adj = min(1.0, raw_p[idx_i] * float(m_win - rank_i))
+        running_max = max(running_max, adj)
+        holm[idx_i] = round(running_max, 4)
+    df_win["p_AP_Joint_vs_AIA_Holm"] = holm
     df_win.to_csv(rd.tables / "oof_cv5_three_model_strict_windows.csv", index=False, encoding="utf-8")
     return df_win
 

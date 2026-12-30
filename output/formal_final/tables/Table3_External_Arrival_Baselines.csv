@@ -1,0 +1,8 @@
+Method,Input_Premise,Reference,ROC_AUC,PR_AUC,Brier,BSS,TSS,Precision,Recall,Backside_Halo_FA_Pct,Backside_Halo_FA_Count
+Tang2026-TimeSformer,LASCO C2 Images (8-frame clip),Tang et al. (2026),0.649,0.172,0.0693,-0.022,0.211,0.186,0.323,29.7,66/222
+DeepGeoCME,AIA 193 Å + LASCO C2 Images,Yan et al. (2026); Alobaid et al. (2024),0.724,0.297,0.0619,0.087,0.376,0.367,0.435,0.5,1/222
+Chierichini2024-XGBoost,AIA 193 Å + LASCO C2 Descriptors,Chierichini et al. (2024),0.86,0.382,0.0548,0.192,0.542,0.304,0.661,2.3,5/222
+Chierichini2024-RF,AIA 193 Å + LASCO C2 Descriptors,Chierichini et al. (2024),0.859,0.389,0.0551,0.187,0.514,0.302,0.629,1.8,4/222
+CAT-PUMA-SVM (Image),AIA 193 Å + LASCO C2 Descriptors,Liu et al. (2018),0.807,0.312,0.0581,0.143,0.485,0.289,0.602,4.5,10/222
+CAT-PUMA-SVM (Manual Catalog),Manual CDAW Catalog Parameters,Liu et al. (2018),0.719,0.171,0.0639,0.057,0.24,0.187,0.366,53.2,118/222
+Joint AIA+C2 (Ours),AIA 193 Å + LASCO C2 Sequences,This Work,0.862,0.426,0.0551,0.188,0.477,0.316,0.575,1.4,3/222

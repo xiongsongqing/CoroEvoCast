@@ -171,9 +171,11 @@ class Trainer:
         self.device = torch.device(
             device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
         )
-        self.use_amp = self.device.type == "cuda"
+        self.use_amp = False
         if self.device.type == "cuda":
-            torch.backends.cudnn.benchmark = False
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.backends.cudnn.benchmark = True
         self.preload_in_ram = bool(preload_in_ram)
         self.enforce_historical_only = bool(enforce_historical_only)
         self.num_workers = int(num_workers)
@@ -919,8 +921,9 @@ class Trainer:
             else:
                 head_p.append(pval)
         param_groups = []
+        c2_lr_mult = 0.48 if self.spec.modality == "c2_only" else 0.34
         if c2_bb:
-            param_groups.append({"params": c2_bb, "lr": self.spec.lr * 0.34})
+            param_groups.append({"params": c2_bb, "lr": self.spec.lr * c2_lr_mult})
         if aia_bb:
             param_groups.append({"params": aia_bb, "lr": self.spec.lr * 0.48})
         if head_p:
@@ -953,10 +956,10 @@ class Trainer:
                     out = model(c2_seq, c2_mask, aia_seq, aia_mask, compute_aux=need_aux)
                     loss_cls = F.binary_cross_entropy_with_logits(out["logits"], labels)
                     if "disk_logits" in out:
-                        has_aia_m = aia_mask.sum(dim=1) > 0.5
-                        if torch.any(has_aia_m):
+                        valid_stream_m = (c2_mask.sum(dim=1) > 0.5) if model.modality == "c2_only" else (aia_mask.sum(dim=1) > 0.5)
+                        if torch.any(valid_stream_m):
                             loss_cls = loss_cls + 0.38 * F.binary_cross_entropy_with_logits(
-                                out["disk_logits"][has_aia_m], labels[has_aia_m]
+                                out["disk_logits"][valid_stream_m], labels[valid_stream_m]
                             )
                     loss_total = loss_cls
                     if need_aux:

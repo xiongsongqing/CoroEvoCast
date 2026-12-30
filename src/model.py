@@ -77,6 +77,9 @@ class FrameEncoder2D(nn.Module):
         return self._cached_coords[key]
 
     def forward(self, seq: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        w_dtype = self.conv_blocks[0].weight.dtype
+        if not torch.is_autocast_enabled() and seq.dtype != w_dtype:
+            seq = seq.to(dtype=w_dtype)
         b, t, c, h, w = seq.shape
         out_dim = self.proj[0].out_features
         emb = seq.new_zeros((b, t, out_dim))
@@ -479,14 +482,20 @@ class CoroEvoCast(nn.Module):
             self._missing_aia_phys: SolarImageSummaryExtractor | None = SolarImageSummaryExtractor()
             self.c2_missing_aia_head: nn.Module | None = nn.Sequential(nn.LayerNorm(z_dim + 10), nn.Linear(z_dim + 10, 24), nn.GELU(), nn.Linear(24, 1))
             self.aia_disk_head: nn.Module | None = nn.Sequential(nn.Dropout(dropout), nn.Linear(z_dim, 1))
+            self.single_linear_head: nn.Module | None = None
         else:
             self._missing_aia_phys = self.c2_missing_aia_head = self.aia_disk_head = None
+            self.single_linear_head = None
 
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(0)
             self.c2_dbm_aux_head: nn.Module | None = nn.Sequential(nn.Linear(z_dim, 24), nn.GELU(), nn.Linear(24, 1)) if modality in ("dual", "c2_only") else None
             self.aia_phys_aux_head: nn.Module | None = nn.Sequential(nn.Linear(z_dim, 24), nn.GELU(), nn.Linear(24, 7)) if (modality in ("dual", "aia_only") and aia_aux_mode != "none") else None
             self.transit_head: OnlineTransitHead | None = OnlineTransitHead(modality=modality, z_dim=z_dim, no_temporal=(temporal_arch == "mean_pool")) if self.enable_transit_forecast else None
+
+        if modality in ("aia_only", "c2_only"):
+            # Symmetric linear residual classification branch matching dual-stream aia_disk_head
+            self.single_linear_head = nn.Sequential(nn.Dropout(dropout), nn.Linear(z_dim, 1))
 
     def encode_c2(self, c2_seq: torch.Tensor, c2_mask: torch.Tensor) -> torch.Tensor:
         assert self.c2_spatial is not None and self.c2_temporal is not None
@@ -532,6 +541,10 @@ class CoroEvoCast(nn.Module):
         if self.modality == "dual" and self.aia_disk_head is not None and z_aia is not None:
             disk_logits = self.aia_disk_head(z_aia).squeeze(-1)
             main_logits = cor_logits if self.training else torch.where((r_aia > 1e-6), 0.50 * cor_logits + 0.50 * disk_logits, cor_logits)
+        elif self.modality in ("aia_only", "c2_only") and self.single_linear_head is not None:
+            r_valid = r_c2 if self.modality == "c2_only" else r_aia
+            disk_logits = self.single_linear_head(z_fused).squeeze(-1)
+            main_logits = cor_logits if self.training else torch.where((r_valid > 1e-6), 0.50 * cor_logits + 0.50 * disk_logits, cor_logits)
         else:
             main_logits = cor_logits
 

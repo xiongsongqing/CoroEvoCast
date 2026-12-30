@@ -589,14 +589,13 @@ class FastGPUBatchLoader:
 
             if on_gpu:
                 rows_dev = rows.to(device=device, non_blocking=True)
-                c2_seq = pool["c2_seq"][rows_dev].clone()
-                aia_seq = pool["aia_seq"][rows_dev].clone()
+                c2_seq = pool["c2_seq"][rows_dev].float()
+                aia_seq = pool["aia_seq"][rows_dev].float()
                 c2_mask = pool["c2_mask"][rows_dev].clone()
                 aia_mask = pool["aia_mask"][rows_dev].clone()
             else:
-                seq_dtype = torch.float16 if device.type == "cuda" else torch.float32
-                c2_seq = pool["c2_seq"][rows].to(device=device, dtype=seq_dtype, non_blocking=True)
-                aia_seq = pool["aia_seq"][rows].to(device=device, dtype=seq_dtype, non_blocking=True)
+                c2_seq = pool["c2_seq"][rows].to(device=device, dtype=torch.float32, non_blocking=True)
+                aia_seq = pool["aia_seq"][rows].to(device=device, dtype=torch.float32, non_blocking=True)
                 c2_mask = pool["c2_mask"][rows].to(device=device, dtype=torch.float32, non_blocking=True)
                 aia_mask = pool["aia_mask"][rows].to(device=device, dtype=torch.float32, non_blocking=True)
 

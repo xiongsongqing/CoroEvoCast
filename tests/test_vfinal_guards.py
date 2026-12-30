@@ -52,7 +52,15 @@ class TestFairFourModels:
             assert sp.pretrain_epochs == ref.pretrain_epochs
             assert sp.finetune_epochs == ref.finetune_epochs
             assert sp.patience == ref.patience
-            assert sp.aia_aux_mode == ref.aia_aux_mode
+            if sp.temporal_arch == "mean_pool":
+                assert sp.aia_aux_mode == "unordered_disk_amp"
+            else:
+                assert sp.aia_aux_mode == ref.aia_aux_mode
+            m_sp = build_model_from_spec(sp)
+            if sp.modality in ("aia_only", "c2_only"):
+                assert m_sp.single_linear_head is not None
+            else:
+                assert m_sp.aia_disk_head is not None
 
         model_src = (PROJECT_ROOT / "src" / "model.py").read_text(encoding="utf-8")
         assert "def _to_unordered_bag_frames" not in model_src

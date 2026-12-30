@@ -1,0 +1,10 @@
+Method,Input_Premise,Reference,Isolated_N,Isolated_MAE_h,Isolated_RMSE_h,Isolated_MedAE_h,Isolated_Within12h_Pct,Isolated_Pearson_r,Primary_N,Primary_MAE_h,Primary_RMSE_h,Primary_Within12h_Pct,Primary_Pearson_r
+Climatology Mean,Training-Fold Mean Transit Time,Climatological Reference,115,14.78,18.8,12.05,49.6,-0.145,151,15.85,19.85,46.4,-0.114
+1D DBM (Canonical),"Manual CDAW V0 (gamma=0.2, w=450)",Vršnak et al. (2013),115,14.95,20.14,10.76,57.4,0.637,151,15.3,20.55,57.6,0.634
+1D DBM (Fold-Calibrated),Manual CDAW V0 (Fold-Calibrated),Vršnak et al. (2013),115,12.26,15.87,9.4,59.1,0.625,151,12.95,16.67,55.6,0.626
+Wang2019-2DCNN,LASCO C2 Valid Frames,Wang et al. (2019),115,14.44,18.49,12.19,49.6,0.252,151,15.17,19.25,47.0,0.283
+CMETNet-CNN,LASCO C2 Valid Frames,Alobaid et al. (2022),115,15.38,19.32,12.53,44.3,0.128,151,15.68,19.66,45.7,0.23
+Zhou2026a-3DCNN (MultiSeq3D),LASCO C2 Multi-Subsequences,Zhou et al. (2026a),115,14.64,18.67,12.64,47.0,0.128,151,15.54,19.59,44.4,0.144
+CAT-PUMA-SVR (Image),AIA 193 Å + LASCO C2 Descriptors,Liu et al. (2018),115,14.08,17.62,12.06,49.6,0.342,151,14.85,18.74,46.4,0.325
+CAT-PUMA-SVR (Manual Catalog),Manual CDAW Catalog Parameters,Liu et al. (2018),115,11.18,14.71,9.44,65.2,0.617,151,11.6,15.42,64.9,0.623
+Joint AIA+C2 (Ours),AIA 193 Å + LASCO C2 Sequences,This Work,115,10.57,14.3,7.87,67.8,0.645,151,11.35,15.41,64.9,0.624

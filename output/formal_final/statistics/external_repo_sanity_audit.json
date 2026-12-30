@@ -1,0 +1,28 @@
+{
+  "external_repos_root": "external_repos",
+  "timestamp_utc": "2026-12-30T16:51:05Z",
+  "verified_repositories": {
+    "DeepGeoCME": {
+      "official_url": "https://github.com/ccsc-tools/DeepGeoCME",
+      "trainable_head_params_2modalities": 18610755,
+      "forward_max_abs_diff_vs_official_model_py": 0.0,
+      "parity_verified": true
+    },
+    "CMETNet": {
+      "official_url": "https://github.com/ccsc-tools/CMETNet",
+      "official_signature_matched": true,
+      "pytorch_params": 16440513,
+      "architecture": "Conv2d(64,11x11,s=1)+5x[Conv2d(11x11)+BN(mom=0.5)+LeakyReLU(0.2)]+Dense(1024)+Dense(1), L1Loss, event valid-frame mean"
+    },
+    "CAT_PUMA": {
+      "official_url": "https://github.com/PyDL/cat-puma",
+      "official_file_present": true,
+      "lines_inspected": 213,
+      "algorithms_matched": [
+        "StandardScaler + RBF-SVM / RBF-SVR",
+        "RandomForest",
+        "XGBoost (Chierichini et al. 2024)"
+      ]
+    }
+  }
+}

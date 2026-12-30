@@ -134,7 +134,7 @@ class ExperimentSpec:
     # Model & validation options
     use_c2_fallback_summary: bool = True
     c2_aux_enabled: bool = True
-    aia_aux_mode: str = "unordered_disk_amp"
+    aia_aux_mode: str = "temporal_order"
     threshold_mode: str = "discrete_tss_hss"
     stage2_mode: str = "drag_constrained_ridge"
     window_cutoff_pad: str = "zero_mask"
@@ -152,7 +152,7 @@ class ExperimentSpec:
 
 def build_four_core_specs(
     use_c2_fallback_summary: bool = True,
-    aia_aux_mode: str = "unordered_disk_amp",
+    aia_aux_mode: str = "temporal_order",
     threshold_mode: str = "discrete_tss_hss",
     stage2_mode: str = "drag_constrained_ridge",
     window_cutoff_pad: str = "zero_mask",
@@ -168,7 +168,6 @@ def build_four_core_specs(
     """生成训练预算、输入定义与辅助监督完全公平对齐的四组核心模型配置。"""
     common = dict(
         use_c2_fallback_summary=use_c2_fallback_summary,
-        aia_aux_mode=aia_aux_mode,
         threshold_mode=threshold_mode,
         stage2_mode=stage2_mode,
         window_cutoff_pad=window_cutoff_pad,
@@ -181,6 +180,7 @@ def build_four_core_specs(
         frame_drop_min=frame_drop_min,
         frame_drop_max=frame_drop_max,
     )
+    ta_aux = "none" if aia_aux_mode == "none" else "unordered_disk_amp"
     return [
         (
             "Joint AIA+C2",
@@ -189,6 +189,7 @@ def build_four_core_specs(
                 modality="dual",
                 temporal_arch="causal_tcn",
                 aia_modality_drop_prob=0.08,
+                aia_aux_mode=aia_aux_mode,
                 **common,
             ),
         ),
@@ -199,6 +200,7 @@ def build_four_core_specs(
                 modality="c2_only",
                 temporal_arch="causal_tcn",
                 aia_modality_drop_prob=0.0,
+                aia_aux_mode=aia_aux_mode,
                 **common,
             ),
         ),
@@ -209,6 +211,7 @@ def build_four_core_specs(
                 modality="aia_only",
                 temporal_arch="causal_tcn",
                 aia_modality_drop_prob=0.0,
+                aia_aux_mode=aia_aux_mode,
                 **common,
             ),
         ),
@@ -219,6 +222,7 @@ def build_four_core_specs(
                 modality="dual",
                 temporal_arch="mean_pool",
                 aia_modality_drop_prob=0.08,
+                aia_aux_mode=ta_aux,
                 **common,
             ),
         ),
